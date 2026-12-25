@@ -1,0 +1,18 @@
+{
+  "name": "soc-desk",
+  "version": "1.12.2",
+  "private": true,
+  "type": "module",
+  "description": "Obsidian plugin for daily SOC work: case board, shift handover, indicator lookup, threat intel and phishing analysis.",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@types/node": "26.1.1",
+    "esbuild": "0.28.2",
+    "obsidian": "1.16.0",
+    "typescript": "7.1.2"
+  }
+}
