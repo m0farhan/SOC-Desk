@@ -1,0 +1,9 @@
+{
+  "id": "soc-desk",
+  "name": "SOC Desk",
+  "version": "1.12.2",
+  "minAppVersion": "1.11.4",
+  "description": "Case board, shift handover, indicator lookup, threat intel and phishing analysis for daily SOC work.",
+  "author": "Mohammed Farhan Aslam",
+  "isDesktopOnly": true
+}
