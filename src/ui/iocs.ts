@@ -83,5 +83,5 @@ ${L.length ? html`<ul>${L.map(i => this.edit && keyOf(this.edit.was) === keyOf(i
   /** Something is typed that is not in the list yet. */
   get unsaved(): boolean { return !!this.edit || !!this.typed.trim(); }
   /** The ticket is closing: whatever was typed and not saved yet is saved now. */
-  async flush(): Promise<void> { if (this.edit) await this.keep(); if (fromText(this.typed, this.o.list()).add.length) await this.add(); }
+  async flush(): Promise<void> { const row = this.edit ? this.keep() : null; if (this.o.lookUp) await row; if (fromText(this.typed, this.o.list()).add.length) await this.add(); await row; } // a new case is made from what is in its list right after this is called, so there it does not wait for the row
 }

@@ -18,15 +18,19 @@ export class HuntStore {
   private holds(path: string): boolean { return path.endsWith('.md') && (path === this.cfg().tracker || path.startsWith(this.cfg().hunts + '/')); }
   private forget(path: string): boolean { const was = path === this.cfg().tracker ? !!this.track : this.hunts.delete(path); if (path === this.cfg().tracker) this.track = null; this.sorted = this.table = null; return was; }
   private async read(f: TFile): Promise<void> { try { const t = await this.app.vault.cachedRead(f); if (f.path === this.cfg().tracker) this.track = readTracker(t); else this.hunts.set(f.path, parseHunt(f.path, t)); this.sorted = this.table = null; } catch { /* removed or locked just now; the next change reads it again */ } }
-  async load(): Promise<void> { this.hunts.clear(); this.track = null; this.sorted = this.table = null; await Promise.all(this.app.vault.getMarkdownFiles().filter(f => this.holds(f.path)).map(f => this.read(f))); this.ready = true; this.changed(); }
+  /** What was read before stays until it is read again, so a screen that is drawn meanwhile does not see half of the hunts. */
+  async load(): Promise<void> {
+    const { vault } = this.app, { tracker } = this.cfg(), there = (p: string): boolean => this.holds(p) && !!vault.getAbstractFileByPath(p); await Promise.all(vault.getMarkdownFiles().filter(f => this.holds(f.path)).map(f => this.read(f)));
+    for (const p of [...this.hunts.keys()]) if (p === tracker || !there(p)) this.hunts.delete(p); if (!there(tracker)) this.track = null; this.sorted = this.table = null; this.ready = true; this.changed();
+  }
 
   /** Newest first. */
   all(): Hunt[] { return this.sorted ??= [...this.hunts.values()].sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title)); }
   /** The tracker as a table, plus the hunts that are not in it. */
   lines(): Line[] { return this.table ??= lines(this.track, this.all()); }
   cols(): string[] { return this.track?.cols ?? COLS; }
-  /** A status is changed in the tracker first, so that one counts. */
-  status(h: Hunt): string { return this.lines().find(l => l.hunt === h)?.v.status || h.status; }
+  /** A status is changed in the tracker first, so that one counts. A row that is struck through only counts when there is no other. */
+  status(h: Hunt): string { const L = this.lines(); return (L.find(l => l.hunt === h && !l.off) ?? L.find(l => l.hunt === h))?.v.status || h.status; }
   state(h: Hunt): State { return stateOf(this.status(h)); }
   /** Writes the status where the workflow keeps it: the row in the tracker, and the hunt note. Gives the way back. */
   async setStatus(h: Hunt, to: State): Promise<() => Promise<void>> {
@@ -35,11 +39,11 @@ export class HuntStore {
       const f = vault.getAbstractFileByPath(path); if (!(f instanceof TFile)) return; let was = '', now = ''; await vault.process(f, t => { was = t; return now = edit(t, to); }); await this.read(f);
       if (was !== now) back.push(async () => { await vault.process(f, t => t === now ? was : edit(t, old)); await this.read(f); });
     };
-    try { await put(this.cfg().tracker, (t, s) => setInTracker(t, h.file, s)); await put(h.path, setInNote); } catch (e) { await all(); throw e; } this.changed(); return all;
+    try { await put(this.cfg().tracker, (t, s) => setInTracker(t, h.file, s)); await put(h.path, setInNote); if (this.state(this.hunts.get(h.path) ?? h) !== to) throw new Error('The row of this hunt in the tracker could not be changed.'); } catch (e) { await all(); throw e; } this.changed(); return all;
   }
   get(path: string): Hunt | undefined { return this.hunts.get(path); }
   byName(file: string): string | null { const n = file.replace(/^.*\//, '').replace(/\.md$/, ''); return this.all().find(h => h.file === n)?.path ?? null; }
   isRead(h: Hunt): boolean { const s = this.cfg(); return h.date < s.huntsSince || s.huntsRead.includes(h.path); }
   unread(): number { return this.all().filter(h => !this.isRead(h)).length; }
-  markRead(h: Hunt): void { if (this.isRead(h)) return; const s = this.cfg(); s.huntsRead = [...s.huntsRead.filter(p => this.hunts.has(p)), h.path]; this.save(); }
+  markRead(h: Hunt): void { if (this.isRead(h)) return; const s = this.cfg(); s.huntsRead = [...s.huntsRead.filter(p => this.app.vault.getAbstractFileByPath(p)), h.path]; this.save(); }
 }

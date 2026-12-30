@@ -197,10 +197,11 @@ const CONFUSABLES: Record<string, string> = {
 
 /** Fold a host to its confusable skeleton, so `paypa1` and `pаypal` meet `paypal`. */
 export function skeleton(host: string): string {
-  return [...host.toLowerCase()].map((c) => CONFUSABLES[c] ?? c).join('')
+  return [...host.toLowerCase()].map((c) => CONFUSABLES[c] ?? c).join('').replace(/rn/g, 'm').replace(/vv/g, 'w')
 }
 
 function editDistanceAtMostOne(a: string, b: string): boolean {
+  if (a.length === b.length && a.length > 3) for (let k = 0; k < a.length - 1; k++) if (a[k] !== b[k]) return a.slice(0, k) + a[k + 1] + a[k] + a.slice(k + 2) === b || a.slice(k + 1) === b.slice(k + 1) // two letters swapped
   if (Math.abs(a.length - b.length) > 1) return false
   let i = 0
   let j = 0
@@ -262,7 +263,15 @@ const NAMED_ENTITIES: Record<string, string> = {
   rpar: ')',
   tab: '\t',
   newline: '\n',
-  num: '#'
+  num: '#',
+  quest: '?',
+  equals: '=',
+  percnt: '%',
+  lowbar: '_',
+  bsol: '\\',
+  semi: ';',
+  comma: ',',
+  excl: '!'
 }
 
 /**
@@ -615,6 +624,10 @@ function brandLabel(host: string): string {
   return parts[parts.length - suffixLabels(parts) - 1]
 }
 
+/** Services that give every customer a space under its own name (example.okta.com), so a brand in front is how an ordinary company link looks. */
+const OWN_SPACE =
+  /\.(sharepoint|okta|oktapreview|zoom|zoomgov|webex|service-now|atlassian|slack|box|salesforce|force|myworkday|workday|myworkdayjobs|qualtrics|zendesk)\.(com|us|net)$/
+
 /**
  * Stated facts about a host. `brands` is the analyst's own list of names worth
  * impersonating — empty by default, because a shipped brand list would be this
@@ -638,7 +651,9 @@ export function hostFacts(host: string, brands: string[], rawHost = ''): string[
   if (IPV4.test(subject)) facts.push('link points at a bare IP address, not a name')
   const labels = [brandLabel(subject), rawHost ? brandLabel(rawHost) : ''].filter(Boolean)
   const said = new Set<string>()
-  for (const entry of brands) {
+  const names = brands.map((b) => b.trim().toLowerCase()).filter((b) => b && !b.startsWith('#'))
+  if (names.some((b) => b.includes('.') && (subject === b || subject.endsWith(`.${b}`)))) return facts
+  for (const entry of names) {
     // A `#` line is the analyst's own comment, never a name to match.
     if (entry.trim().startsWith('#')) continue
     // An entry may be a bare name (`paypal`) or a known-good domain
@@ -662,6 +677,9 @@ export function hostFacts(host: string, brands: string[], rawHost = ''): string[
         fact = `reads as "${brand}" once look-alike characters are folded`
       } else if (editDistanceAtMostOne(folded, target)) {
         fact = `one character away from "${brand}"`
+      } else if (target.length > 4 && (folded.split('-').includes(target) || (target.length > 5 && folded.includes(target)))) {
+        // A short name is only read as a whole word: pineapple.com is not about apple.
+        fact = `has "${brand}" inside its name`
       }
       if (fact && !said.has(fact)) {
         said.add(fact)
@@ -669,6 +687,13 @@ export function hostFacts(host: string, brands: string[], rawHost = ''): string[
       }
     }
   }
+  // example.com.evil.test: the brand is only a label in front of somebody else's domain.
+  const whole = names.find((b) => b.includes('.') && `.${subject}.`.includes(`.${b}.`))
+  if (whole) return [...facts, `starts with ${whole}, but belongs to ${apexDomain(subject)}`]
+  const front = subject.split('.').slice(0, -(suffixLabels(subject.split('.')) + 1)).flatMap((l) => l.split('-')).map(skeleton)
+  const brand = names.map(brandLabel).find((b) => b.length > 4 && front.includes(skeleton(b)))
+  const own = OWN_SPACE.test(subject) && [brand, `${brand}-my`].includes(subject.split('.')[0])
+  if (brand && !own) facts.push(`has "${brand}" in front, but belongs to ${apexDomain(subject)}`)
   return facts
 }
 
@@ -687,8 +712,10 @@ export function extractLinks(
   limit = MAX_LINKS
 ): { links: LinkFinding[]; dropped: number } {
   const raws = new Set<string>()
+  // A browser reads //host, \\host and /\host alike, as a link to that host.
+  const whole = (value: string): string => normaliseUrl(value).replace(/^[\\/]{2}(?=[^\\/])/, 'https://')
   const add = (value: string): void => {
-    const url = normaliseUrl(value).replace(/^\/\/(?=[^/])/, 'https://')
+    const url = whole(value)
     // Any scheme, not just http(s): a mail whose only link is `data:` or
     // `javascript:` used to report "None found.", which reads as a clean mail.
     // Tested past a leading control run, which the URL parser strips: an href
@@ -733,11 +760,17 @@ export function extractLinks(
   for (const m of html.matchAll(ATTR_RE)) {
     const value = m[1] ?? m[2] ?? m[3] ?? ''
     add(value)
-    inAttributes.add(normaliseUrl(value))
+    inAttributes.add(whole(value))
   }
   for (const m of html.matchAll(CSS_URL_RE)) add(m[1])
   for (const m of html.matchAll(SRCSET_RE)) {
     for (const candidate of (m[1] ?? m[2] ?? '').split(',')) add(candidate.trim().split(/\s+/)[0] ?? '')
+  }
+
+  // <meta http-equiv=refresh content="0; url=...">: the address sits in the middle of an attribute.
+  for (const m of html.matchAll(/<meta\b[^<>]{0,2000}?\bcontent\s*=\s*(?:"([^"<>]{0,4000})"|'([^'<>]{0,4000})'|([^\s"'<>]{1,4000}))/gi)) {
+    const to = /^\s*[\d.]*\s*[;,]\s*(?:url\s*=\s*)?["']?([^"']+)/i.exec(decodeEntities(m[1] ?? m[2] ?? m[3] ?? ''))?.[1]
+    if (to) add(to.trim())
   }
 
   // Anchor text that is itself a URL, or a host, is compared against where the link goes.
@@ -746,7 +779,7 @@ export function extractLinks(
   const shown = new Map<string, string>()
   const hrefs = new Set<string>()
   for (const m of html.matchAll(ANCHOR_RE)) {
-    const href = normaliseUrl(m[1] ?? m[2] ?? m[3] ?? '')
+    const href = whole(m[1] ?? m[2] ?? m[3] ?? '')
     if (href) hrefs.add(href)
     const label = normaliseUrl(
       decodeEntities(m[4] ?? '')
@@ -766,6 +799,14 @@ export function extractLinks(
   for (const label of shown.values()) {
     const seen = stripProseTail(label)
     if (!hrefs.has(seen) && !inAttributes.has(seen) && fromVisibleText.has(seen)) raws.delete(seen)
+  }
+
+  // Mail programs make a link of www.site.tld without a scheme too. Only when no real link or link text names that host.
+  const hostIn = (u: string): string => { try { return new URL(/^www\./i.test(u) ? `http://${u}` : u).hostname.toLowerCase() } catch { return '' } }
+  const bare = [...`${text}\n${decodeEntities(stripTags(html.replace(ANCHOR_RE, ' '), ' '))}`.matchAll(/(?<![\w.\/@:-])www\.(?:[\p{L}\p{N}_-]{1,63}\.)+[a-z]{2,}(?![\w-])[^\s<>"'`)\]]*/giu)]
+  if (bare.length) {
+    const named = new Set([...raws, ...shown.values()].map(hostIn))
+    for (const m of bare) if (!named.has(hostIn(stripProseTail(m[0])))) add(`http://${stripProseTail(m[0])}`)
   }
 
   const all = [...raws]

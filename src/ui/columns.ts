@@ -4,7 +4,7 @@ import { isDone, isEarlier } from '../cases/state.ts';
 import { isPast, type Task } from '../cases/tasks.ts';
 import type { CaseStore } from '../cases/store.ts';
 import type { Settings } from '../settings.ts';
-import type { Action, Desk } from './desk.ts';
+import type { Action, Desk, Item } from './desk.ts';
 import { many } from '../util.ts';
 import { type Html, html, icon } from './html.ts';
 
@@ -18,8 +18,8 @@ const isMin = (s: Settings, b: Board, key: string): boolean => minOn(s, b).inclu
 /** How each column is drawn. A minimized one opens for as long as a search finds something in it. */
 export type Fold = 'open' | 'min' | 'found';
 export const foldOf = (s: Settings, b: Board, c: Column, found: boolean): Fold => !isMin(s, b, c.key) ? 'open' : found ? 'found' : 'min';
-/** A column with nothing in it gives some of its room to the ones with work in them. */
-export const widths = (F: Fold[], L: unknown[][]): string => F.map((f, i) => f === 'min' ? '44px' : L[i]?.length ? 'minmax(var(--cm),1fr)' : 'minmax(240px,.6fr)').join(' ');
+/** Every open column is as wide as the next, with or without cards, so adding or moving a card never resizes the board. */
+export const widths = (F: Fold[]): string => F.map(f => f === 'min' ? '44px' : 'minmax(var(--cm),1fr)').join(' ');
 /** The column a narrow pane shows: the one that was picked, or the first one with open work. */
 export const pickCol = (L: Column[], now: number, open: (at: number) => boolean): number => L.some(c => c.at === now) ? now : (L.find(c => open(c.at)) ?? L[0]).at;
 
@@ -55,3 +55,5 @@ export const tucked = (s: Settings, b: Board, to: number): string => isMin(s, b,
 export const strip = (c: Column, n: number, glyph: Html): Html => html`<button type="button" class="strip" data-do="colfold" data-a="${c.key}" data-k="fold-${c.key}" aria-expanded="false" aria-label="Open ${c.label}, ${many(n, 'card')}" title="Open ${c.label}">${glyph}<span class="n">${n}</span><span class="t">${c.label}</span></button>`;
 export const foldButton = (c: Column): Html => html`<button type="button" class="ib" data-do="colfold" data-a="${c.key}" data-k="fold-${c.key}" aria-expanded="true" aria-label="Minimize ${c.label}" title="Minimize this column">${icon('arrows-in-line-horizontal')}</button>`;
 export const does: Record<string, Action> = { colfold: (d, key) => { const b = d.tab as Board, was = minOn(d.s, b); d.s.columnsHidden = { ...d.s.columnsHidden, [b]: was.includes(key) ? was.filter(k => k !== key) : [...was, key] }; d.plugin.save(); d.plugin.refresh(); d.draw(); } };
+/** The columns in the menu of a card. A card is dragged to its column, so they are only there when the pane is so narrow that it shows one column at a time. */
+export function placeItems(from: HTMLElement, s: Settings, now: number, go: (to: number) => unknown): Item[] { const one = from.closest('.socd')?.querySelector<HTMLElement>('.colsw')?.checkVisibility(); return one ? [...columns(s).map(({ at, label }): Item => ({ t: label, on: now === at, go: () => go(at) })), '-'] : []; }

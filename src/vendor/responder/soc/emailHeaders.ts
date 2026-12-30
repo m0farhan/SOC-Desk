@@ -415,6 +415,25 @@ function parseAuth(value: string, arc = false): AuthResult[] {
 }
 
 /**
+ * The results the receiving side wrote: the topmost Authentication-Results and those of the same host
+ * that follow it before the next Received. A header further down came with the message, so its sender may
+ * have written it, and it must not fill in a check that the top one leaves out.
+ */
+function trustedAuth(fields: readonly HeaderField[]): AuthResult[] {
+  const is = (f: HeaderField, n: string): boolean => f.name.toLowerCase() === n
+  const top = fields.findIndex((f) => is(f, 'authentication-results'))
+  if (top < 0) return []
+  const next = fields.findIndex((f, i) => i > top && is(f, 'received'))
+  const near = fields.slice(top, next < 0 ? undefined : next).filter((f) => is(f, 'authentication-results'))
+  const host = (v: string): string => { const w = authSegments(v)[0]?.bare.trim().split(/\s+/)[0] ?? ''; return w.includes('=') ? '' : w.toLowerCase() }
+  // Microsoft 365 names no host. Then only the top header counts, because nothing ties a second one to it.
+  const ours = near.filter((f, i) => !i || (host(f.value) && host(f.value) === host(near[0].value)))
+  // A lower header may still say that a check failed: no sender forges that against himself. It may not say pass.
+  const rest = fields.filter((f) => is(f, 'authentication-results') && !ours.includes(f)).flatMap((f) => parseAuth(f.value))
+  return [...ours.flatMap((f) => parseAuth(f.value)), ...rest.filter((r) => !/pass/.test(r.result))]
+}
+
+/**
  * Read a pasted header block.
  *
  * No indicators here: the phishing report builds its list from the PARSED
@@ -472,7 +491,7 @@ export function analyseHeaders(input: string | readonly HeaderField[]): HeaderAn
   // the receiver's own check, so they are labelled as such rather than mixed
   // in as if the delivering MTA had asserted them.
   const auth = [
-    ...all('authentication-results').flatMap((v) => parseAuth(v)),
+    ...trustedAuth(fields),
     ...all('arc-authentication-results').flatMap((v) =>
       parseAuth(v, true).map((r) => ({ ...r, assertedBy: `${r.assertedBy} (ARC — relayed claim)` }))
     )
@@ -551,7 +570,7 @@ export function analyseHeaders(input: string | readonly HeaderField[]): HeaderAn
       observations.push({
         text:
           `There are ${count} ${key} headers. Identities show the first; ` +
-          'authentication results show all of them. Mail clients do not agree on which one wins.',
+          'authentication results take a pass only from the receiving side. Mail clients do not agree on which one wins.',
         aligned: false
       })
     }

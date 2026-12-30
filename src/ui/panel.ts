@@ -33,7 +33,7 @@ export class Panel extends Desk {
   private async bring(): Promise<void> {
     if (!this.root?.isConnected) return; if (!this.root.isShown()) { this.dirty = true; return; } this.dirty = false; const { path, cases } = this;
     if (!cases.get(path)) { this.coming = ''; this.put(null); return; } if (this.ticket?.path === path || this.coming === path) return;
-    this.coming = path; const t = await cases.texts(path).catch(() => null); if (this.coming !== path) return; this.coming = ''; const c = cases.get(path); if (t && c && path === this.path) this.put(new Ticket(this, c, t, true));
+    this.coming = path; const t = await cases.ticket(path).catch(() => null); if (this.coming !== path) return; this.coming = ''; const c = cases.get(path); if (t && c && path === this.path) this.put(new Ticket(this, c, t, true));
   }
   /** Puts this ticket in place of the one that is here. What was still being typed in that one is saved. */
   private put(t: Ticket | null): void {

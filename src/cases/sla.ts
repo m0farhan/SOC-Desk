@@ -15,7 +15,7 @@ export function clock(c: Case, which: 0 | 1, policy: Policy, done: boolean, now:
   const left = due - (end || now), late = left < 0, share = Math.min(1, Math.max(0, left / (mins * 6e4))), took = end - start;
   return {
     ...base, left, late, share, cls: late ? 'late' : !end && share < .25 ? 'risk' : 'ok',
-    text: end ? (late ? `Missed by ${dur(left)}` : took >= 0 ? `Met in ${dur(took)}` : 'Met') : late ? `${dur(left)} late` : `${dur(left, left < 36e5)} left`,
+    text: end ? (late ? `Missed by ${dur(left)}` : took > -6e4 ? `Met in ${dur(took)}` : 'Met') : late ? `${dur(left)} late` : `${dur(left, left < 36e5)} left`,
     short: end ? (late ? 'SLA missed' : 'SLA met') : late ? `${dur(left)} late` : `${base.label} in ${dur(left, left < 36e5)}`,
   };
 }

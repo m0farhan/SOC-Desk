@@ -34,15 +34,17 @@ export const KINDS: Record<string, { icon: string; bg: string; fg?: string; tag:
   Network: { icon: 'share-network', bg: '#0a7d70', tag: 'network', tags: /^network|scan|recon/, words: /network|port scan|firewall/ },
   Other: { icon: 'question', bg: '#66717c', tag: '', tags: /$^/, words: /$^/ },
 };
-const kindOfTag = (t: string): string => Object.keys(KINDS).find(k => KINDS[k].tags.test(t.toLowerCase())) ?? '';
+export const kindOfTag = (t: string): string => Object.keys(KINDS).find(k => KINDS[k].tags.test(t.toLowerCase())) ?? '';
 export const guessKind = (title: string): string => Object.keys(KINDS).find(k => KINDS[k].words.test(title.toLowerCase())) ?? '';
 export const kindOf = (tags: string[], title: string): string => tags.map(kindOfTag).find(Boolean) || guessKind(title) || 'Other';
-/** The tags after choosing another alert type. Only the tag that named the old type is replaced. */
-export function tagsFor(tags: string[], kind: string): string[] {
-  const tag = KINDS[kind]?.tag ?? '', at = tags.findIndex(t => kindOfTag(t)), rest = tags.filter((t, i) => i !== at && t !== tag);
-  if (tag) rest.splice(at < 0 ? 0 : at, 0, tag);
-  return rest;
-}
+/** What was typed as a tag, the way Obsidian wants it: no spaces, no #, no dots, and not only a number. A dot inside, as in T1566.001, becomes a hyphen, so the parts can still be read. '' when nothing is left. */
+export function cleanTag(t: string): string { const x = t.trim().replace(/^#+/, '').replace(/\s+/g, '-').replace(/(?<=[\p{L}\p{N}])\.(?=[\p{L}\p{N}])/gu, '-').replace(/[^\p{L}\p{N}_/-]/gu, '').replace(/^[-/]+|[-/]+$/g, ''); return /^\d+$/.test(x) ? '' : x; }
+/** Where the own tag of this alert type is, or -1. The person sees that one as the alert type. A tag such as wiz means a type too, but it says more, so it is not that one. */
+export const kindTagAt = (tags: string[], kind: string): number => { const tag = KINDS[kind]?.tag.toLowerCase(); return tag ? tags.findIndex(t => t.toLowerCase() === tag) : -1; };
+/** The tag of the alert type in front, and every other tag as it is. */
+export const withKind = (tags: string[], kind: string): string[] => { const tag = KINDS[kind]?.tag; return tag ? [tag, ...tags.filter(t => t.toLowerCase() !== tag.toLowerCase())] : tags; };
+/** A tag such as aws also means an alert type. The type that is shown stays the type, so its own tag goes in front when these tags, or without one of those the title, would make it another one. */
+export const holdKind = (tags: string[], kind: string, title = ''): string[] => { const now = tags.map(kindOfTag).find(Boolean) || (title && guessKind(title)); return now && now !== kind ? withKind(tags, kind) : tags; };
 
 /** The four steps of a case. A quarter of the progress each. */
 export const STEPS = ['Triage', 'Investigate', 'Write up', 'Close'];
@@ -103,5 +105,7 @@ export function moveFields(c: Case, to: number, statuses: Status[], now = Date.n
   if (!s.done && was) { out.progress = 75; out.completed = ''; if (c.resolved) out.resolvedAt = ''; }
   return out;
 }
+/** What is known about a case by its times, to start a timeline with. */
+export const timesOf = (c: Case): [at: number, text: string][] => ([[c.alerted, 'Detection: the alert fired'], [c.created, 'Response: the case was created'], [c.responded, 'Response: the case was picked up'], [c.resolved, 'Response: the case was resolved']] as const).flatMap(([t, x]) => ms(t) ? [[ms(t), x]] : []);
 export const startOf = (c: Case): number => ms(c.alerted) || ms(c.created);
 export const nameOf = (c: Pick<Case, 'id' | 'title'>): string => c.id || c.title || 'New case';

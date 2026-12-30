@@ -3,7 +3,8 @@ import { addition, typeFor } from '../cases/iocs.ts';
 import { nameOf } from '../cases/model.ts';
 import { openCases } from '../cases/state.ts';
 import { copyKeys, keyOf, keysInResponder, setKey } from '../settings.ts';
-import { defang, phrase, refang } from '../lookup/ioc.ts';
+import { defang, phrase, refang, typeOf } from '../lookup/ioc.ts';
+import { split } from '../lookup/run.ts';
 import { NAMES, SOURCES, type Entry, type SourceName } from '../lookup/score.ts';
 import { iso, many, stamp, when } from '../util.ts';
 import { empty, head, tile } from './bits.ts';
@@ -14,9 +15,11 @@ import { Win } from './win.ts';
 
 const list = (w: string[]): string => w.length < 2 ? w.join('') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`, low = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1), dot = (s: string): string => /[.!?]$/.test(s) ? s : `${s}.`;
 const now = (d: Desk): Entry | undefined => d.plugin.lk.list[d.plugin.lk.sel];
+/** One value as it is. A list or a sentence is split like pasted text. link: this is one link from an email, so a space belongs to it. */
+const exact = (v: string, link: boolean): string[] => { if (typeOf(v)) return [v]; if (link && /^https?:/i.test(v)) try { return [new URL(v).href]; } catch { /* split it */ } return split(v); };
 /** Puts values in the box. They are only sent when Look up is pressed, or right away with go. */
 export function toLookup(d: Desk, values: string[], go = false): void {
-  const lk = d.plugin.lk; lk.text = values.map(v => defang(refang(v))).join('\n'); lk.msg = go ? '' : `${many(values.length, 'indicator is', 'indicators are')} ready. Nothing is sent until you press Look up.`; d.go('Lookup'); d.focusKey('lkgo'); if (go) void lk.start();
+  const lk = d.plugin.lk; lk.text = values.map(v => defang(refang(v))).join('\n'); lk.given = { text: lk.text, values: values.flatMap(v => exact(v.trim(), go)) }; lk.msg = go ? '' : `${many(values.length, 'indicator is', 'indicators are')} ready. Nothing is sent until you press Look up.`; d.go('Lookup'); d.focusKey('lkgo'); if (go) void lk.start();
 }
 /** The result as text for a note or a message, with every address made safe. */
 function say(d: Desk, e: Entry): string {
@@ -31,7 +34,7 @@ function detail(d: Desk, e: Entry): Html {
   }
   if (e.state !== 'done') return box(html`<div class="band lband idle"><span class="sc xl">${icon(s.icon)}</span><div>${name}<p class="vd">${s.label}</p><p>${e.state === 'own' ? `This is ${e.own === 'company' ? 'one of our own addresses' : 'an internal address'}, so nothing was sent to any outside source. Check it in CrowdStrike or Wiz instead.` : e.state === 'odd' ? 'This does not look like an IP, domain, URL, hash or email address. Check it for typing mistakes.' : `Recognised as ${/^[aeiou]/i.test(e.t) ? 'an' : 'a'} ${phrase(e.t)}. Press Look up to check it.`}</p></div></div>${e.t ? html`<div class="body"><section><h3>In your notes</h3>${seen(d, e)}</section></div>` : ''}`);
   const bad = s.rows.filter(r => r.a.worry || r.share >= .2), zone = s.n == null ? -1 : s.n >= 60 ? 2 : s.n >= 20 ? 1 : 0, facts = new Map<string, string>(); for (const n of NAMES) { const r = e.r[n]; if (r && !('fail' in r)) for (const [k, v] of r.facts ?? []) if (!facts.has(k)) facts.set(k, v); }
-  const asked = NAMES.filter(n => e.r[n]), why = s.fail.length && s.n == null ? `${list(s.fail.map(f => f[0]))} did not answer, so a low score here would not mean it is safe.` : !asked.length ? 'No source was asked, because no key is saved for this type of indicator. Add one in Sources and keys.' : s.n == null ? 'None of the sources has a record of it. That does not prove it is safe.'
+  const asked = NAMES.filter(n => e.r[n]), why = s.fail.length && s.n == null ? `${list(s.fail.map(f => f[0]))} did not answer, so a low score here would not mean it is safe.` : !asked.length ? 'No source was asked, because no key is saved for this type of indicator. Add one in Sources and keys.' : s.n == null ? s.rows.length ? 'Only the site this link is on was checked, not the link itself, so this does not say the page is safe. Links that hold one of our own addresses are never sent whole.' : 'None of the sources has a record of it. That does not prove it is safe.'
     : bad.length ? `${bad.length} of ${many(s.rows.length, 'source')} raised a concern. Strongest: ${s.rows[0].n}, ${low(s.rows[0].a.head)}.` : `${s.rows.length === 1 ? `${s.rows[0].n} did not raise a concern` : `None of the ${s.rows.length} sources raised a concern`}. That does not prove it is safe.`;
   return box(html`<div class="band lband ${s.cls}"><span class="sc xl" role="img" aria-label="${s.n != null ? `Score ${s.n} out of 100` : 'No score'}">${s.n ?? icon(s.icon)}</span><div>${name}<p class="vd">${icon(s.icon)}${s.label}</p><p>${why}</p><p class="dim sm">${e.t}, checked ${when(e.at)}</p><div class="acts">${asked.length ? html`${btn('Copy result', 'lkcopy', { c: 'main', i: 'copy' })}<button type="button" class="btn hasmenu" data-do="lkcase" data-k="lkcase" aria-haspopup="menu" aria-expanded="false">Add to case${icon('caret-down')}</button>` : btn('Sources and keys', 'sources', { c: 'main', i: 'gear-six', k: 'sources2' })}${btn('Check again', 'lkagain', { i: 'arrows-clockwise' })}</div></div></div>
 <div class="body">${s.fail.map(f => html`<div class="fail" role="status">${icon('warning')}<p><b>${f[0]} did not answer.</b> ${f[1]}</p>${btn('Try again', 'lkagain', { c: 'small', k: `again-${f[0]}` })}</div>`)}
@@ -39,7 +42,7 @@ ${s.rows.length || s.skip.length ? html`<section><h3>${s.n == null ? 'What we ha
 <div>${s.rows.map(r => html`<div class="src ${r.share >= .6 ? 'late' : r.a.worry || r.share >= .2 ? 'risk' : 'ok'}"><h4>${r.n}</h4><div><p class="fnd">${r.a.head}</p><ul>${r.a.more.map(m => html`<li>${m}</li>`)}</ul>${r.a.link ? html`<button type="button" class="lk sm" data-do="url" data-a="${r.a.link}" data-k="rep-${r.n}">Open on ${r.n}${icon('arrow-square-out')}</button>` : ''}</div><div><p class="pts num"><b>${r.pts}</b> <span class="dim">of ${r.max} points</span></p><div class="meter"><i style="width:${r.max ? r.pts / r.max * 100 : 0}%"></i></div></div></div>`)}</div>
 ${s.skip.length ? html`<p class="dim ruleup">Not counted: ${s.skip.map(k => `${k[0]} (${k[1]})`).join(', ')}.</p>` : ''}</section>` : ''}
 <div class="duo">${facts.size ? html`<section><h3>About this ${phrase(e.t)}</h3><dl class="kv">${[...facts].map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></section>` : ''}<section><h3>In your notes</h3>${seen(d, e)}</section></div>
-${s.n == null ? '' : html`<details><summary class="dim" data-k="how">${icon('caret-down')}How the score is worked out</summary><p class="dim how">Each source can add a set number of points: ${s.rows.map(r => `${r.n} ${r.max}`).join(', ')}. VirusTotal gives all of its points once 10 vendors flag something. This one got ${s.got} of ${s.of} possible points, which is ${Math.round(s.got / s.of * 100)} out of 100. If any source raises a concern, the score is at least 20. You can change the points in Sources and keys.</p></details>`}</div>`);
+${s.n == null ? '' : html`<details><summary class="dim" data-k="how">${icon('caret-down')}How the score is worked out</summary><p class="dim how">Each source can add a set number of points: ${s.rows.map(r => `${r.n} ${r.max}`).join(', ')}. VirusTotal gives all of its points once 10 vendors flag something. This one got ${s.got} of ${s.of} possible points, which is ${s.of ? Math.round(s.got / s.of * 100) : 0} out of 100. If any source raises a concern, the score is at least 20. You can change the points in Sources and keys.</p></details>`}</div>`);
 }
 function seen(d: Desk, e: Entry): Html {
   if (!e.seen) return raw('<p class="dim up">Searching your notes.</p>'); if (!e.seen.length) return raw('<p class="dim up">Not in any of your case or hunt notes.</p>');

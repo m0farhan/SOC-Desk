@@ -5,8 +5,9 @@ import { STATES, colKey, items, stateOf, type Line, type State } from '../intel/
 import { refang, typeOf } from '../lookup/ioc.ts';
 import { DAY, day, iso, many } from '../util.ts';
 import { empty, pick, sevTag } from './bits.ts';
-import type { Action, Desk } from './desk.ts';
+import type { Action, Desk, Item } from './desk.ts';
 import { addHunt, huntListed } from './handover.ts';
+import { missing, warn } from './folders.ts';
 import { Html, btn, esc, html, icon, md, raw, tf } from './html.ts';
 import { toLookup } from './lookup.ts';
 
@@ -23,21 +24,23 @@ const group = (date: string): string => { const t = Date.now(); return !date ? '
 const now = (d: Desk): Hunt | undefined => d.plugin.hunts.get(d.intel.path);
 
 /** In the reader the open hunt stays in the list of unread ones, although opening it marked it as read. */
-const fits = (d: Desk, h: Hunt | null, sev: string): boolean => d.intel.fil === 'All' || (d.intel.fil === 'Unread' ? !!h && (!d.plugin.hunts.isRead(h) || (h.path === d.intel.path && !asTable(d))) : /Critical|High/.test(sev));
+const fits = (d: Desk, h: Hunt | null, sev: string): boolean => d.intel.fil === 'All' || (d.intel.fil === 'Unread' ? !!h && (!d.plugin.hunts.isRead(h) || (h.path === d.intel.path && !asTable(d))) : /critical|high/i.test(sev));
 const inState = (d: Desk, t: string): boolean => !d.intel.state || stateOf(t) === d.intel.state;
 // Indicators are written defanged and joined with other words, so both sides are put back the same way before comparing.
 const norm = (t: string): string => refang(t).replace(/hxxp/gi, 'http').toLowerCase();
 const has = (d: Desk, t: string[]): boolean => { const q = norm(d.intel.q).trim(); return !q || norm(t.join(' ')).includes(q); };
+/** The Reader has this hunt in its list. */
+const listed = (d: Desk, i: Hunt): boolean => fits(d, i, i.sev) && inState(d, d.plugin.hunts.status(i)) && has(d, [i.title, i.src, ...i.sum, ...i.ioc.map(value), ...i.att.map(a => `${a[1]} ${a[2]}`)]);
 
 export function draw(d: Desk): Html {
   const st = d.intel, { hunts } = d.plugin, all = hunts.all(); if (!hunts.ready) return empty('newspaper', 'Reading your hunt notes', 'This takes a moment the first time.');
-  if (!all.length) return empty('newspaper', 'No hunt notes yet', `They are read from ${d.s.hunts}. When a new one is added there, it shows up here by itself. The folder can be changed in the plugin's settings.`);
-  const table = asTable(d);
-  const bar = html`<div class="bar ibar"><div class="find">${icon('magnifying-glass')}<input type="search" data-find data-k="iq" placeholder="Find a hunt or indicator" aria-label="Find a hunt or indicator" value="${st.q}"><kbd>/</kbd></div><div class="fil" role="group" aria-label="Filter intel">${FILTERS.map(f => html`<button type="button" data-do="ifil" data-a="${f}" data-k="ifil-${f}" aria-pressed="${tf(f === st.fil)}">${f}</button>`)}</div>${pick('istate', [['', 'Any status'], ...STATES.map((s): [string, string] => [s, `${say(s)} (${all.filter(h => hunts.state(h) === s).length})`])], st.state, 'Status', { c: 'edged istate' })}
+  const table = asTable(d), lost = missing(d, 'hunts');
+  if (!all.length && !(table && hunts.lines().length)) return empty('newspaper', lost ? 'The hunts folder is not there' : 'No hunt notes yet', lost ? `The settings say ${d.s.hunts}, and this vault has no folder with that name.` : `They are read from ${d.s.hunts}. When a new one is added there, it shows up here by itself. The folder can be changed in the plugin's settings.`, warn(d, 'hunts'));
+  const bar = html`<div class="bar ibar"><div class="find">${icon('magnifying-glass')}<input type="search" data-find data-k="iq" placeholder="Find a hunt or indicator" aria-label="Find a hunt or indicator" value="${st.q}"><kbd>/</kbd></div><div class="fil" role="group" aria-label="Filter intel">${FILTERS.map(f => html`<button type="button" data-do="ifil" data-a="${f}" data-k="ifil-${f}" aria-pressed="${tf(f === st.fil)}">${f}</button>`)}</div>${pick('istate', [['', 'Any status'], ...STATES.map((s): [string, string] => [s, `${say(s)} (${all.filter(h => hunts.state(h) === s).length})`])], st.state, 'Status', { c: 'edged istate' })}${warn(d, 'hunts') || warn(d, 'tracker')}
 ${table ? html`${btn(html`Columns${icon('caret-down')}`, 'icols', { c: 'hasmenu', x: raw('aria-haspopup="menu" aria-expanded="false"') })}${btn(html`<span class="t">Copy table</span>`, 'icopy', { i: 'copy', x: raw('aria-label="Copy table"') })}` : ''}<div class="seg" role="group" aria-label="Show as">${VIEWS.map(([v, i]) => html`<button type="button" data-do="iview" data-a="${v}" data-k="iview-${v}" aria-pressed="${tf((v === 'Table') === table)}" aria-label="${v}">${icon(i)}<span class="t">${v}</span></button>`)}</div></div>`;
   const none = html`<p class="empty">No hunts match${st.q ? ` "${st.q}"` : ''}. <button type="button" class="lk" data-do="iclear" data-k="iclear">Clear</button></p>`;
   if (table) return html`${bar}${grid(d, rowsOf(d), none)}`;
-  const show = all.filter(i => fits(d, i, i.sev) && inState(d, hunts.status(i)) && has(d, [i.title, i.src, ...i.sum, ...i.ioc.map(value), ...i.att.map(a => `${a[1]} ${a[2]}`)]));
+  const show = all.filter(i => listed(d, i));
   if (show.length && !show.some(i => i.path === st.path)) st.path = show[0].path; const x = show.length ? now(d) : undefined; if (x) hunts.markRead(x);
   const cap = st.more * 60, list = show.slice(0, cap), days = [...new Set(list.map(i => group(i.date)))];
   return html`${bar}<div class="split intel"><div class="il"><div class="scroll" data-s="il">${days.map(g => { const L = list.filter(i => group(i.date) === g); return html`<h2>${g}<span class="num">${L.length}</span></h2>${L.map(i => { const old = hunts.isRead(i), is = hunts.state(i); return html`<button type="button" class="ti ${old ? '' : 'new'} ${is === 'Closed' ? 'shut' : ''}" data-do="hunt" data-a="${i.path}" data-k="ti-${i.path}" data-sev="${i.sev}"${i === x ? raw(' aria-current="true"') : ''}><span class="dot"></span><b>${i.title}${old ? '' : raw('<span class="vh"> (unread)</span>')}</b><div>${sevTag(i.sev)}${is === 'Open' ? '' : stateTag(is)}<span>${i.src}</span></div></button>`; })}`; })}${show.length ? '' : none}${show.length > cap ? btn(`Show more of ${show.length - cap}`, 'imore', { c: 'small' }) : ''}</div></div>
@@ -50,11 +53,19 @@ const stateTag = (s: State): Html => html`<span class="st ${LOOK[s][0]}">${icon(
 async function setState(d: Desk, h: Hunt | undefined, to: State): Promise<void> {
   const was = h && d.plugin.hunts.state(h); if (!h || was === to) return; await d.act(() => d.plugin.hunts.setStatus(h, to), to === 'Closed' ? 'Hunt closed' : to === 'In Progress' ? 'Hunt is in progress' : 'Hunt is open again');
 }
-function stateMenu(d: Desk, path: string, from: HTMLElement): void {
-  const h = d.plugin.hunts.get(path); if (h) d.menu(from, [...STATES.map(s => ({ t: say(s), on: d.plugin.hunts.state(h) === s, go: () => setState(d, h, s) })), '-', { t: 'Open hunt note', i: 'note-pencil', go: () => d.plugin.openNote(path) }], `Status of ${h.title}`);
+function stateMenu(d: Desk, path: string, from: HTMLElement, more: Item[] = []): void {
+  const h = d.plugin.hunts.get(path); if (h) d.menu(from, [...more, ...STATES.map(s => ({ t: say(s), on: d.plugin.hunts.state(h) === s, go: () => setState(d, h, s) })), '-', { t: 'Open hunt note', i: 'note-pencil', go: () => d.plugin.openNote(path) }], `Status of ${h.title}`);
 }
 /** A right click on a hunt, in the list or in the table. */
-export function watch(d: Desk, el: HTMLElement): void { el.addEventListener('contextmenu', e => { const t = d.tab === 'Intel' ? (e.target as Element).closest<HTMLElement>('.ti,.trk tr[data-a]') : null; if (!t) return; e.preventDefault(); e.stopPropagation(); stateMenu(d, t.dataset.a!, t.matches('.ti') ? t : t.querySelector<HTMLElement>('.stb') ?? t); }); }
+export function watch(d: Desk, el: HTMLElement): void {
+  el.addEventListener('contextmenu', e => {
+    const on = e.target as Element, t = d.tab === 'Intel' ? on.closest<HTMLElement>('.ti,.trk tbody tr') : null; if (!t) return; e.preventDefault(); e.stopPropagation();
+    // in the table the menu also copies: what is selected, the cell that was clicked, or the row
+    const td = on.closest<HTMLElement>('td'), picked = String(d.root.win.getSelection()).trim(), flat = (c: HTMLElement): string => c.innerText.replace(/\s+/g, ' ').trim();
+    const copy: Item[] = td ? [{ t: picked ? 'Copy selection' : 'Copy cell', i: 'copy', go: () => d.copy(picked || td.innerText.trim(), 'Copied') }, { t: 'Copy row', i: 'table', go: () => d.copy([...t.children].map(c => flat(c as HTMLElement)).join('\t'), 'Row copied') }] : [];
+    if (t.dataset.a) stateMenu(d, t.dataset.a, t.matches('.ti') ? t : t.querySelector<HTMLElement>('.stb') ?? t, copy.length ? [...copy, '-' as const] : []); else d.menu(t, copy, 'Copy');
+  });
+}
 export function change(d: Desk, e: Event): void { const t = e.target as HTMLSelectElement; if (t.dataset.f === 'istate') { d.intel.state = t.value as State | ''; d.intel.more = 1; d.draw(); } }
 
 /* ── the tracker as a table. The columns, their names and their order are the tracker's own ── */
@@ -63,16 +74,18 @@ const WIDE: Record<string, number> = { date: 100, severity: 84, status: 118, sou
 const RANK = ['', 'Low', 'Medium', 'High', 'Critical'], sevOf = (t: string): string => RANK.find(r => r && t.toLowerCase().startsWith(r.toLowerCase())) ?? '';
 const STATE: [RegExp, string, string][] = [[/^closed|^done/i, 'ok', 'check-circle'], [/progress/i, 'risk', 'hourglass-medium'], [/./, 'idle', 'circle']];
 const cols = (d: Desk): [key: string, label: string][] => d.plugin.hunts.cols().map((c): [string, string] => [colKey(c), c.replace(/\s*\(.*\)$/, '')]).filter(([k]) => !d.s.intelHide.includes(k));
+/** A cell of the table. A status or severity that the tracker leaves empty is the one of the hunt note, as in the Reader. */
+const val = (l: Line, k: string): string => l.v[k] || (k === 'status' ? l.hunt?.status : k === 'severity' ? l.hunt?.sev : '') || '';
 function rowsOf(d: Desk): Line[] {
-  const { sort: k, down } = d.intel, rank = (l: Line): string => k === 'date' ? l.date : k === 'severity' ? String(RANK.indexOf(sevOf(l.v[k] ?? '')) || '') : ((k === 'hunt note' ? l.hunt?.title : undefined) ?? l.v[k] ?? '').toLowerCase();
-  return d.plugin.hunts.lines().filter(l => fits(d, l.hunt, l.v.severity ?? '') && inState(d, l.v.status ?? '') && has(d, [l.hunt?.title ?? '', ...Object.values(l.v)])).sort((a, b) => { const x = rank(a), y = rank(b); return (!x !== !y ? (x ? -1 : 1) : (down ? -1 : 1) * x.localeCompare(y, 'en', { numeric: true })) || b.date.localeCompare(a.date); }); // empty cells stay at the end
+  const { sort: k, down } = d.intel, rank = (l: Line): string => k === 'date' ? l.date : k === 'severity' ? String(RANK.indexOf(sevOf(val(l, k))) || '') : ((k === 'hunt note' ? l.hunt?.title : undefined) ?? val(l, k)).toLowerCase();
+  return d.plugin.hunts.lines().filter(l => fits(d, l.hunt, val(l, 'severity')) && inState(d, val(l, 'status')) && has(d, [l.hunt?.title ?? '', ...Object.values(l.v)])).sort((a, b) => { const x = rank(a), y = rank(b); return (!x !== !y ? (x ? -1 : 1) : (down ? -1 : 1) * x.localeCompare(y, 'en', { numeric: true })) || b.date.localeCompare(a.date); }); // empty cells stay at the end
 }
 function few(d: Desk, L: string[], id: string): Html {
   const all = d.intel.wide[id], n = L.length > 4 && !all ? 3 : L.length;
   return html`${L.slice(0, n).map(v => html`<button type="button" class="chip" data-do="icp" data-a="${v}" title="Copy ${v}">${v}</button>`)}${L.length > 4 ? html`<button type="button" class="lk sm" data-do="iwide" data-a="${id}" data-k="w-${id}">${all ? 'Show less' : `${L.length - n} more`}</button>` : ''}`;
 }
 function cell(d: Desk, l: Line, k: string): Html {
-  const t = l.v[k] ?? '', h = l.hunt;
+  const t = val(l, k), h = l.hunt;
   if (k === 'date') return html`<span class="num">${group(l.date)}</span>`; if (k === 'severity') { const v = sevOf(t); return v ? sevTag(v) : html`${t}`; }
   if (k === 'status') { const s = STATE.find(x => x[0].test(t)); const body = s ? html`<span class="st ${s[1]}">${icon(s[2])}${t}</span>` : html``; return h ? html`<button type="button" class="stb hasmenu" data-do="istatus" data-a="${h.path}" data-k="is-st-${l.id}" aria-haspopup="menu" aria-expanded="false" title="Change the status"><span class="vh">Status: </span>${s ? body : 'Set'}${icon('caret-down')}</button>` : body; }
   if (k === 'iocs') return few(d, items(t), `${l.id}:i`); if (k === 'cve') return few(d, t.split(/[\s,;]+/).filter(Boolean), `${l.id}:c`);
@@ -83,14 +96,14 @@ function cell(d: Desk, l: Line, k: string): Html {
 }
 function grid(d: Desk, L: Line[], none: Html): Html {
   const st = d.intel, C = cols(d), cap = st.more * 60;
-  const wide = (k: string): number | undefined => L.length && L.every(l => !l.v[k]?.trim()) ? Math.min(WIDE[k] ?? 88, 88) : WIDE[k], min = C.reduce((n, [k]) => n + (wide(k) ?? REST), 0); // an empty column only needs its heading
+  const wide = (k: string): number | undefined => L.length && L.every(l => !val(l, k).trim()) ? Math.min(WIDE[k] ?? 88, 88) : WIDE[k], min = C.reduce((n, [k]) => n + (wide(k) ?? REST), 0); // an empty column only needs its heading
   return html`<div class="trk scroll" data-s="it" tabindex="-1"><table style="min-width:${min}px"><colgroup>${C.map(([k]) => html`<col${wide(k) ? html` style="width:${wide(k)}px"` : ''}>`)}</colgroup><thead><tr>${C.map(([k, t]) => html`<th scope="col"${k === st.sort ? html` aria-sort="${st.down ? 'descending' : 'ascending'}"` : ''}><button type="button" data-do="isort" data-a="${k}" data-k="is-${k}">${t}${k === st.sort ? icon(st.down ? 'arrow-down' : 'arrow-up') : ''}</button></th>`)}</tr></thead>
-<tbody>${L.slice(0, cap).map(l => { const h = l.hunt, fresh = !!h && !d.plugin.hunts.isRead(h); return html`<tr class="${l.off ? 'off' : ''} ${fresh ? 'new' : ''}" data-sev="${sevOf(l.v.severity ?? '')}"${h ? html` data-do="hunt" data-a="${h.path}"` : ''}>${C.map(([k]) => html`<td data-c="${k}">${cell(d, l, k)}</td>`)}</tr>`; })}</tbody></table>${L.length ? '' : none}${L.length > cap ? btn(`Show more of ${L.length - cap}`, 'imore', { c: 'small' }) : ''}</div>`;
+<tbody>${L.slice(0, cap).map(l => { const h = l.hunt, fresh = !!h && !d.plugin.hunts.isRead(h); return html`<tr class="${l.off ? 'off' : ''} ${fresh ? 'new' : ''}" data-sev="${sevOf(val(l, 'severity'))}"${h ? html` data-do="hunt" data-a="${h.path}"` : ''}>${C.map(([k]) => html`<td data-c="${k}">${cell(d, l, k)}</td>`)}</tr>`; })}</tbody></table>${L.length ? '' : none}${L.length > cap ? btn(`Show more of ${L.length - cap}`, 'imore', { c: 'small' }) : ''}</div>`;
 }
 /** The rows on the screen as a table for Teams or Excel. Excel is told that every cell is text, so a date or a value that starts with = stays as it is. */
 function copyTable(d: Desk): Promise<void> {
   const C = cols(d), L = rowsOf(d), one = (t: string): string => t.replace(/\s+/g, ' ').trim();
-  const plain = (l: Line, k: string): string => k === 'hunt note' ? l.hunt?.title ?? '' : k === 'date' && l.date ? l.date.split('-').reverse().join('/') : (l.v[k] ?? '').replace(/\*\*|`/g, '');
+  const plain = (l: Line, k: string): string => k === 'hunt note' ? l.hunt?.title ?? '' : k === 'date' && l.date ? l.date.split('-').reverse().join('/') : val(l, k).replace(/\*\*|`/g, '');
   const page = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse"><thead><tr>${C.map(c => `<th align="left" valign="top">${esc(c[1])}</th>`).join('')}</tr></thead><tbody>${L.map(l => `<tr>${C.map(([k]) => { const t = esc(plain(l, k)); return `<td valign="top" style="mso-number-format:'\\@'">${l.off ? `<s>${t}</s>` : t || '&nbsp;'}</td>`; }).join('')}</tr>`).join('')}</tbody></table>`;
   return d.copyTable(page, [C.map(c => c[1]), ...L.map(l => C.map(([k]) => one(plain(l, k))))].map(r => r.join('\t')).join('\n'), `${many(L.length, 'row')} copied. Paste ${L.length === 1 ? 'it' : 'them'} into Teams or Excel`);
 }
@@ -116,20 +129,29 @@ export function key(d: Desk, e: KeyboardEvent): boolean { if (e.key !== 'Escape'
 /** After going back to the table it is where it was left. */
 export function after(d: Desk): void { const st = d.intel, e = st.at && asTable(d) ? d.root.querySelector('.trk') : null; if (e) { [e.scrollTop, e.scrollLeft] = st.at!; st.at = null; } }
 const leave = (d: Desk): void => { const e = asTable(d) ? d.root.querySelector('.trk') : null; if (e) d.intel.at = [e.scrollTop, e.scrollLeft]; };
+/** Shows more. When the button is gone after that, the keyboard goes on from the first one that is new. */
+function more(d: Desk): void {
+  const all = (): HTMLElement[] => [...d.root.querySelectorAll<HTMLElement>('.il .ti,.trk tbody tr')], n = all().length; d.intel.more++; d.draw();
+  const e = d.root.doc.activeElement === d.root.doc.body ? all()[n] : null; (e?.matches('tr') ? e.querySelector<HTMLElement>('button') : e)?.focus();
+}
 export const does: Record<string, Action> = {
   hunt: (d, a, el) => {
-    if (!d.plugin.hunts.get(a) || (el.matches('tr') && String(d.root.win.getSelection()))) return; // a row was not clicked but text in it was selected
+    const sel = d.root.win.getSelection(); if (!d.plugin.hunts.get(a) || (String(sel) && el.contains(sel!.anchorNode))) return; // text in it was selected, so it was not a click
     // in the table, a hunt opens as its note right away, and the table stays as it is
     if (el.closest('.trk')) { d.plugin.hunts.markRead(d.plugin.hunts.get(a)!); d.draw(); return d.plugin.openNote(a); }
-    leave(d); d.intel.path = a; d.intel.peek = d.s.intelView === 'Table'; if (d.tab !== 'Intel') { Object.assign(d.intel, { q: '', fil: 'All', state: '' }); d.go('Intel'); } else d.draw();
+    leave(d); d.intel.path = a; d.intel.peek = d.s.intelView === 'Table'; if (d.tab !== 'Intel' || !listed(d, d.plugin.hunts.get(a)!)) Object.assign(d.intel, { q: '', fil: 'All', state: '' }); // a link leads to its hunt, also when the search or a filter hides it
+    if (d.tab !== 'Intel') d.go('Intel'); else d.draw();
   },
   istatus: (d, a, el) => stateMenu(d, a, el), iset: (d, a) => setState(d, now(d), a as State),
   iview: (d, a) => { leave(d); d.intel.peek = false; if (d.s.intelView !== a) { d.s.intelView = a; d.plugin.save(); } d.draw(); },
   isort: (d, a) => { const st = d.intel; if (st.sort === a) st.down = !st.down; else Object.assign(st, { sort: a, down: a === 'date' || a === 'severity' }); d.draw(); },
   icols: (d, _, el) => d.menu(el, () => [...d.plugin.hunts.cols().map(c => { const k = colKey(c), off = d.s.intelHide.includes(k); return { t: c.replace(/\s*\(.*\)$/, ''), on: !off, stay: true, go: () => { const { s } = d; if (!off && cols(d).length < 2) return; s.intelHide = off ? s.intelHide.filter(x => x !== k) : [...s.intelHide, k]; d.plugin.save(); d.draw(); } }; }), '-' as const, { t: 'Open the tracker note', i: 'note-pencil', go: () => d.plugin.openNote(d.s.tracker) }], 'Columns'),
   icopy: d => copyTable(d), icp: (d, a) => d.copy(a, 'Copied'), iwide: (d, a) => { d.intel.wide[a] = !d.intel.wide[a]; d.draw(); },
-  ifil: (d, a) => { d.intel.fil = a as Filter; d.intel.more = 1; d.draw(); }, iclear: d => { Object.assign(d.intel, { q: '', fil: 'All', state: '' }); d.fallback = 'iq'; d.draw(); }, imore: d => { d.intel.more++; d.draw(); },
-  jump: (d, a) => { d.root.querySelector(`[data-part="${a}"]`)?.scrollIntoView({ behavior: d.root.win.matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); },
+  ifil: (d, a) => { d.intel.fil = a as Filter; d.intel.more = 1; d.draw(); }, iclear: d => { Object.assign(d.intel, { q: '', fil: 'All', state: '' }); d.fallback = 'iq'; d.draw(); }, imore: more,
+  jump: (d, a) => {
+    const to = d.root.querySelector<HTMLElement>(`[data-part="${a}"]`), art = to?.closest<HTMLElement>('.art'); if (!to || !art) return;
+    art.scrollTo({ top: art.scrollTop + to.getBoundingClientRect().top - art.getBoundingClientRect().top - (art.querySelector<HTMLElement>('.toc')?.offsetHeight ?? 0), behavior: d.root.win.matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  },
   addti: d => { const x = now(d); return x && addHunt(d, x); }, iocall: d => { d.intel.all[d.intel.path] = !d.intel.all[d.intel.path]; d.draw(); },
   cpioc: d => { const x = now(d); return x && d.copy(x.ioc.map(value).join('\n'), `${x.ioc.length} copied`); }, cpone: (d, a) => { const x = now(d); return x && d.copy(value(x.ioc[+a]), 'Copied'); }, cpq: (d, a) => { const x = now(d); return x && d.copy(x.q[+a][1], 'Query copied'); },
   lkone: (d, a) => { const x = now(d); if (x) toLookup(d, [value(x.ioc[+a])]); }, lkioc: d => { const x = now(d); if (x) toLookup(d, usable(x)); },

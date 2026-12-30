@@ -5,8 +5,9 @@
 import { day, dur, hm, many } from '../util.ts';
 import { defang, defangAll, ownedBy, typeOf } from '../lookup/ioc.ts';
 import type { HeaderField } from '../vendor/responder/soc/emailHeaders.ts';
-import { visibleName } from '../vendor/responder/soc/ioc.ts';
-import { apexDomain, decodeEntities, flaggedEntries, type AttachmentReport, type PhishReport } from '../vendor/responder/soc/phish.ts';
+import { refangIoc, visibleName } from '../vendor/responder/soc/ioc.ts';
+import { previewText } from '../vendor/responder/soc/preview.ts';
+import { apexDomain, decodeEntities, extractLinks, flaggedEntries, flaggedOleEntries, skeleton, unwrapUrl, type AttachmentReport, type PhishReport } from '../vendor/responder/soc/phish.ts';
 
 const hostOf = (u: string): string => { try { return new URL(u).hostname; } catch { return ''; } };
 
@@ -33,30 +34,42 @@ const same = (a: string, b: string): boolean => !!a && !!b && (SHARED.test(a) ? 
 const up = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 export const bytes = (n: number): string => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : many(n, 'byte');
 const secs = (t: string): string => `${day(t)}, ${new Date(t).toISOString().slice(11, 19)} UTC`;
-const IP4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/, IP = /(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){3,7}/i;
+const IP = /(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){3,7}/i;
+
+/** The address in a from-clause. The one between brackets was seen by the receiving server, the words before it are what the sender called itself. */
+function ipIn(from: string): string {
+  const t = from.replace(/\b(?:helo|ehlo)[=\s]+[^\s()]+/gi, ''), at = t.indexOf('('), all = (s: string): string[] => s.split(/[\s()[\],;]+/).map(w => w.replace(/^IPv6:/i, '').replace(/^([\d.]+):\d+$/, '$1')).filter(w => /^IP/.test(typeOf(w)));
+  return (at < 0 ? [] : all(t.slice(at))).pop() ?? all(at < 0 ? t : t.slice(0, at))[0] ?? '';
+}
 
 /** The address the mail first came from, and which header says so. */
 function origin(r: PhishReport, h: HeaderField[]): { ip: string; from: string; name: string } | null {
   const val = (n: string): string => h.find(x => x.name.toLowerCase() === n)?.value ?? '', spf = r.headers.auth.find(a => a.mechanism === 'spf' && !/ARC/.test(a.assertedBy))?.detail ?? '';
   const tries: [string, string][] = [
     ['the SPF check', spf.match(/sender IP is ([^\s)]+)/i)?.[1] ?? ''], ['Received-SPF', val('received-spf').match(/client-ip=([^\s;]+)/i)?.[1] ?? ''], ['X-Originating-IP', val('x-originating-ip')], ['X-Sender-IP', val('x-sender-ip')],
-    ...r.headers.hops.map((p): [string, string] => [`step ${p.n} of the delivery`, p.from.match(IP4)?.[0] ?? '']),
+    ...r.headers.hops.map((p): [string, string] => [`step ${p.n} of the delivery`, ipIn(p.from)]),
   ];
   for (const [from, text] of tries) {
-    const ip = text.match(IP)?.[0] ?? ''; if (!/^IP/.test(typeOf(ip)) || ownedBy(ip, [])) continue;
+    const ip = /^IP/.test(typeOf(text)) ? text : text.match(IP)?.[0] ?? ''; if (!/^IP/.test(typeOf(ip)) || ownedBy(ip, [])) continue;
     const hop = r.headers.hops.find(p => p.from.includes(ip)), names = (hop?.from ?? '').split(/[\s()[\]]+/).filter(w => typeOf(w.replace(/\.$/, '')) === 'Domain');
     return { ip, from, name: names[names.length - 1]?.replace(/\.$/, '') ?? '' };
   }
   return null;
 }
 
+/** What hostFacts says about a name that looks like one on the list. The softer one is also true of a company's own space at a service, such as example.sharepoint.com. */
+const LOOKALIKE = /^(the name "|reads as "|one character away|has "|starts with )/, soft = (f: string): boolean => /^has ".*" in front, but belongs to/.test(f);
+
+const signer = (detail: string): string => { const d = detail.match(/header\.(?:d|i)=@?([^\s;]+)/i)?.[1] ?? ''; return domain(d) || d; };
+
 const RESULT: Record<string, [string, Mark]> = { pass: ['Pass', 'good'], fail: ['Fail', 'bad'], hardfail: ['Fail', 'bad'], permerror: ['Broken record', 'bad'], softfail: ['Soft fail', 'warn'], neutral: ['Neutral', 'warn'], none: ['None', 'warn'], temperror: ['Could not be checked', 'warn'], bestguesspass: ['Best guess pass', 'warn'] };
 
-export function rowsOf(r: PhishReport, h: HeaderField[], own: string[]): Check[] {
+export function rowsOf(r: PhishReport, h: HeaderField[], own: string[], brands: string[] = []): Check[] {
   const out: Check[] = [], count: Partial<Record<MailTab, number>> = {}, add = (tab: MailTab, n: string, v: string, o: Partial<Check> = {}): void => { out.push({ id: `${tab}-${(count[tab] = (count[tab] ?? -1) + 1)}`, tab, n, ...o, v: defangAll(v || 'None'), ...(o.y ? { y: defangAll(o.y) } : {}) }); };
   const id = (l: string): string => { const v = r.headers.identities.find(x => x.label === l)?.value ?? ''; return v === 'not recorded' ? '' : v; };
-  const auth = (m: string) => r.headers.auth.find(a => a.mechanism === m && !/ARC/.test(a.assertedBy)), first = h.find(x => x.name.toLowerCase() === 'from')?.value ?? '';
-  const from = r.headers.fromAddress, dom = domain(from), dmarc = auth('dmarc')?.result, src = origin(r, h), look = (d: string): string | undefined => typeOf(d) && !ownedBy(d, own) ? d : undefined;
+  const from = r.headers.fromAddress, dom = domain(from);
+  const auth = (m: string) => { const L = r.headers.auth.filter(a => a.mechanism === m && !/ARC/.test(a.assertedBy)); return (m === 'dkim' ? L.find(a => a.result === 'pass' && same(signer(a.detail), dom)) : undefined) ?? L[0]; }, first = h.find(x => x.name.toLowerCase() === 'from')?.value ?? '';
+  const dmarc = auth('dmarc')?.result, src = origin(r, h), look = (d: string): string | undefined => typeOf(d) && !ownedBy(d, own) ? d : undefined;
 
   /* who it says it is from */
   const D = (n: string, v: string, o?: Partial<Check>): void => add('Details', n, clean(v), o);
@@ -66,7 +79,11 @@ export function rowsOf(r: PhishReport, h: HeaderField[], own: string[]): Check[]
   });
   const shown = id('From').replace(/<[^<>]*>\s*$/, '').replace(/^\s*"|"\s*$/g, '').trim(), hides = r.headers.observations.find(o => /display name contains an address/i.test(o.text));
   if (shown && shown !== from) D('Display name', shown, hides ? { k: 'bad', y: 'The name shows a different address from the real one.', s: 'Name hides the real address' } : {});
-  if (r.senderFacts.length) D('Sender domain', dom, { k: 'bad', y: `${up(r.senderFacts.map(f => clean(f)).join('. '))}.`, s: 'Look-alike sender', q: look(dom) });
+  const known = brands.map(b => b.trim().toLowerCase()).filter(b => b && !b.startsWith('#')), mine = known.some(b => b.includes('.') ? dom === b || dom.endsWith(`.${b}`) : apexDomain(dom).split('.')[0] === b);
+  const says = skeleton(shown.replace(/\S+@\S+/g, ' ').normalize('NFKC')); // an address in the name is dealt with above
+  const uses = dom && !mine && ownedBy(dom, own) !== 'company' ? known.map(b => apexDomain(b).split('.')[0]).find(b => b.length > 4 && new RegExp(`(?<![\\p{L}\\p{N}])${skeleton(b).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu').test(says)) : undefined;
+  if (uses) D('Name in use', `The shown name says ${uses}, the address is from ${dom}`, { k: 'warn', y: 'Anyone can type any name in front of an address.', s: 'Name of a known company' });
+  if (r.senderFacts.length && ownedBy(dom, own) !== 'company') D('Sender domain', dom, { k: r.senderFacts.every(soft) ? 'warn' : 'bad', y: `${up(r.senderFacts.map(f => clean(f)).join('. '))}.`, s: 'Look-alike sender', q: look(dom) });
   if (first && r.headers.observations.some(o => /encoded words in From changes/i.test(o.text))) D('Hidden characters', 'The From line reads differently once decoded', { k: 'bad', s: 'From line is disguised' });
   const reply = id('Reply-To'), rd = (reply.match(/@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi) ?? []).map(x => x.slice(1).toLowerCase()).find(x => !same(x, dom)) ?? domain(reply);
   if (!reply) D('Reply-To', ''); else if (!rd || same(rd, dom)) D('Reply-To', reply, rd ? { k: 'good', y: 'Same domain as the sender.' } : {});
@@ -104,17 +121,22 @@ export function rowsOf(r: PhishReport, h: HeaderField[], own: string[]): Check[]
   const isPic = (l: { raw: string }): boolean => pics.has(l.raw) && every.split(l.raw).length - 1 <= pics.get(l.raw)!;
   const links = r.links.filter(l => !isPic(l)), images = r.links.filter(l => isPic(l) && /^https?:/i.test(l.target));
   links.forEach((l, i) => {
-    const why = l.flags.map(f => /^shown as a link to/.test(f) ? `The text says ${clean(f.match(/^shown as a link to (.+?), points at/)?.[1] ?? 'something else', 120)}, but the link goes elsewhere` : up(clean(f))), mail = /^(mailto|tel|sms|cid):/i.test(l.target);
+    let to = l.target; if (/^https?:/i.test(to) && !/^https?:\/\/[^/\\]/i.test(to)) try { to = new URL(to).href; } catch { /* shown as written */ } // a browser opens https:host and https:/\host too
+    const flags = l.flags.filter(f => !(LOOKALIKE.test(f) && ownedBy(to, own) === 'company')), why = flags.map(f => /^shown as a link to/.test(f) ? `The text says ${clean(f.match(/^shown as a link to (.+?), points at/)?.[1] ?? 'something else', 120)}, but the link goes elsewhere` : up(clean(f))), mail = /^(mailto|tel|sms|cid):/i.test(l.target);
     const notes = [l.wrappedBy ? `Unwrapped from ${clean(l.wrappedBy, 60)}` : '', l.origin ? `In the attached email ${clean(l.origin, 80)}` : ''].filter(Boolean), near = same(l.host, dom);
     if (mail) return add('URLs', `Link ${i + 1}`, clean(l.target), { y: /^mailto/i.test(l.target) ? 'Opens a new email.' : undefined });
-    add('URLs', `Link ${i + 1}`, clean(defang(l.target)), { q: /^https?:/i.test(l.target) && !ownedBy(l.target, own) ? l.target : undefined, ...(why.length ? { k: 'bad', y: [...why, ...notes].join('. ') + '.', s: l.flags.some(f => /^shown as/.test(f)) ? 'Link goes elsewhere' : /bare IP/.test(l.flags.join()) ? 'Link to a bare IP' : 'Odd link' } : near && dmarc === 'pass' ? { k: 'good', y: ['Same domain as the sender', ...notes].join('. ') + '.' } : notes.length ? { y: notes.join('. ') + '.' } : {}) });
+    add('URLs', `Link ${i + 1}`, clean(defang(to)), { q: /^https?:/i.test(to) && !ownedBy(to, own) ? to : undefined, ...(why.length ? { k: flags.every(soft) ? 'warn' : 'bad', y: [...why, ...notes].join('. ') + '.', s: l.flags.some(f => /^shown as/.test(f)) ? 'Link goes elsewhere' : /bare IP/.test(l.flags.join()) ? 'Link to a bare IP' : 'Odd link' } : near && dmarc === 'pass' ? { k: 'good', y: ['Same domain as the sender', ...notes].join('. ') + '.' } : notes.length ? { y: notes.join('. ') + '.' } : {}) });
   });
   if (images.length) add('URLs', 'Pictures', many(images.length, 'remote picture'), { y: `Not loaded here. From ${[...new Set(images.map(l => clean(defang(l.host), 80)))].slice(0, 4).join(', ')}.` });
   if (r.droppedLinks) add('URLs', 'More', many(r.droppedLinks, 'further link'), { y: 'Too many to list.' });
 
   /* what it carries */
   r.attachments.forEach((a, i) => { const f = fileRow(a); add('Attachments', clean(a.filename, 120), f.v, { ...f, file: i }); if (a.sha256) add('Attachments', 'SHA-256', a.sha256, { q: a.sha256, mono: true, y: a.exact ? undefined : 'Worked out from the text as read, so it may differ from the file as sent.' });
-    for (const u of new Set([...(a.pdf?.uris ?? []), ...(a.pdf?.parsed?.links ?? []).map(l => l.uri), ...(a.office?.externalTargets ?? []).map(t => t.target)])) if (/^https?:/i.test(u)) { const known = r.links.some(l => l.target === u); add('URLs', a.pdf ? 'In the PDF' : 'In the file', clean(defang(u)), { file: i, q: ownedBy(u, own) ? undefined : u, ...(same(hostOf(u), dom) ? { k: 'good', y: 'Same domain as the sender.' } : { k: 'warn', y: known ? 'Also in the email itself.' : `Only in ${clean(a.filename, 80)}, not in the email itself.`, s: 'Link inside a file' }) }); }
+    const linked = new Set([...(a.pdf?.uris ?? []), ...(a.pdf?.parsed?.links ?? []).map(l => l.uri), ...(a.office?.externalTargets ?? []).map(t => t.target)]);
+    for (const u of new Set([...linked, ...within(a)])) if (/^https?:/i.test(u)) {
+      const known = r.links.some(l => l.target === u), calm = !linked.has(u) && (known || ownedBy(u, own) === 'company'), y = known ? 'Also in the email itself.' : `Only in ${clean(a.filename, 80)}, not in the email itself.`; // an invitation repeats the link of the email, which is no reason to look closer
+      add('URLs', a.pdf ? 'In the PDF' : 'In the file', clean(defang(u)), { file: i, q: ownedBy(u, own) ? undefined : u, ...(same(hostOf(u), dom) ? { k: 'good', y: 'Same domain as the sender.' } : calm ? { y } : { k: 'warn', y, s: 'Link inside a file' }) });
+    }
   });
   if (r.inlineImages.length) add('Attachments', 'Pictures', many(r.inlineImages.length, 'picture'), { y: 'Shown inside the email itself.' });
 
@@ -134,6 +156,16 @@ export function rowsOf(r: PhishReport, h: HeaderField[], own: string[]): Check[]
   return out;
 }
 
+/** Web addresses in the text of an attached page, invitation or other text file, and in the words of a PDF. */
+const NAMESPACE = /^https?:\/\/(www\.w3\.org|schemas\.(microsoft|openxmlformats)\.(com|org)|ns\.adobe\.com)\//i;
+function within(a: AttachmentReport): string[] {
+  if (a.contentType === 'message/rfc822' || / image$/.test(a.sniffed)) return []; const pdf = (a.pdfTextIocs ?? []).filter(x => x.ioc.type === 'url').map(x => x.ioc.value); if (a.pdf || a.office || a.ole) return pdf;
+  const is = (type: RegExp, name: RegExp): boolean => type.test(a.contentType) || name.test(a.filename), read = (): string => previewText(a.bytes, 2_000_000, a.charset).text, L = (text: string, web: string): string[] => extractLinks(text, web, []).links.map(l => l.target);
+  // an invitation breaks its lines in the middle of a link and writes a new line as \n
+  const all = is(/calendar|vcard/i, /\.(ics|vcf)$/i) ? L(read().replace(/\r?\n[ \t]/g, '').replace(/\\n/gi, '\n').replace(/\\([\\,;])/g, '$1'), '') : [...is(/html|svg|xml/i, /\.(x?html?|shtml?|svg|hta)$/i) ? L('', read()) : [], ...a.inside.filter(x => x.startsWith('url: ')).map(x => unwrapUrl(decodeEntities(refangIoc(x.slice(5).replace(/ \(own asset\)$/, '')))).target)];
+  return [...new Set(all)].filter(u => /^https?:/i.test(u) && !NAMESPACE.test(u)).slice(0, 100);
+}
+
 /** One attachment: what it is, and whether anything about it is a problem. */
 function fileRow(a: AttachmentReport): { v: string; k?: Mark; y?: string; s?: string } {
   const p = a.pdf?.parsed, acts = p?.actions ?? [], runs = acts.filter(x => /JavaScript|Launch|SubmitForm|ImportData|RichMedia/i.test(x.type)), opens = runs.some(x => /open|document/i.test(x.trigger)), marks = [...(a.pdf?.markers ?? []), ...(p?.hiddenMarkers ?? []), ...(p?.escapedMarkers ?? [])].map(m => m.name).join(' ');
@@ -149,6 +181,10 @@ function fileRow(a: AttachmentReport): { v: string; k?: Mark; y?: string; s?: st
     [/^script and markup names found/i, 'warn', 'Page with a script or form'], [/^RTF object/i, 'warn', 'Embedded object'],
   ];
   for (const f of a.facts) { const [, k, s] = KNOWN.find(([r]) => r.test(f)) ?? [null, '', '']; if (k) (k === 'bad' ? bad : odd).push([say(f), s]); }
+  if (a.ole) { const f = flaggedOleEntries(a.ole).flatMap(e => e.why); if (f.some(w => /macro/.test(w))) bad.push(['Has macros', 'Has macros']); else if (f.some(w => /embedded/.test(w))) odd.push(['Has a file or object inside it', 'Embedded object']); }
+  const said = new Set(a.office ? flaggedEntries(a.office).map(e => e.name) : []), wrong = (a.office?.files ?? []).filter(f => (f.mismatch || !said.has(f.name)) && (/executable|LNK/.test(f.sniffed) || (f.mismatch && !/match no file signature/.test(f.mismatch)))), shut = (a.office?.files ?? []).filter(f => /^(ZIP|RAR|7-Zip|gzip|Microsoft cabinet)/.test(f.sniffed) && !/\.(do[ct][xm]|xl[st][xm]|xlsb|xlam|p[po][ts][xm]|ppam|vsd[xm]|od[a-z]|epub)$/i.test(f.name));
+  if (wrong.length) bad.push([`Inside the archive: ${wrong.slice(0, 3).map(f => `${clean(f.name, 60)} (${clean(f.mismatch || f.sniffed, 120)})`).join('; ')}`, wrong.some(f => f.mismatch) ? 'Disguised file inside' : 'Risky file inside']);
+  if (shut.length) odd.push([`Has an archive inside that was not opened: ${clean(shut[0].name, 60)}`, 'Archive in an archive']);
   const inZip = a.office ? flaggedEntries(a.office) : [];
   if (inZip.length) (inZip.some(e => /executable|script|shortcut|double extension|bidirectional/i.test(e.why.join())) ? bad : odd).push([`Inside the archive: ${inZip.slice(0, 3).map(e => `${clean(e.name, 60)} (${e.why.join(', ')})`).join('; ')}`, 'Risky file inside']);
   const loads = a.office?.externalTargets.find(t => /attachedTemplate|oleObject|frame$/i.test(t.type)), links = a.office?.externalTargets.find(t => !/hyperlink$/i.test(t.type));

@@ -26,7 +26,8 @@ const light = (d: Desk, k: Lines): void => { d.ho.hot = new Set(); for (let i = 
 
 /* ── cases and intel in the table ── */
 export const inHandover = (d: Desk, c: Pick<Case, 'id' | 'title'>): boolean => { const R = d.plugin.ho.rows; return c.id ? /\d/.test(c.id) && !!linesOf(R, d.s.format, c.id) : !!c.title && R.some(r => r.b.includes(c.title)); };
-export const huntListed = (d: Desk, x: Hunt): boolean => d.plugin.ho.rows.some(r => r.b.includes(x.title));
+/** The name of a link cannot hold square brackets, so a title is looked for without them too. */
+export const huntListed = (d: Desk, x: Hunt): boolean => [x.title, x.title.replace(/[[\]]/g, '')].some(t => !!t && d.plugin.ho.rows.some(r => r.b.includes(t)));
 /** One line about a case: its summary when that is short, else the first sentence of it, else the title. */
 function brief(text: string, title: string): string {
   const p = text.split(/\n\s*\n/)[0] ?? '', t = oneLine(p.replace(/^[-*>#\s]+/gm, '').replace(/\*\*|`|\[\[|\]\]/g, '')); if (!t) return title; if (t.length <= 220) return t;
@@ -67,32 +68,39 @@ export function paste(d: Desk, e: ClipboardEvent): void {
 }
 
 /* ── links ── */
+/** The row that was meant, as long as its text is still b. Rows that were read from the note again are new ones, so there the name and the text have to be the same. */
+const still = (R: Row[], row: Row, b: string): Row | undefined => R.includes(row) ? (row.b === b ? row : undefined) : R.find(r => r.h === row.h && r.b === b);
+/** Takes a new link out of its row, when the text there is still this. */
+type Unlink = (b: string) => void;
+/** For a menu that works with row numbers: they are only right while the table is the one the menu was opened on. */
+const steady = (d: Desk, go: () => unknown): (() => unknown) => { const R = rowsOf(d); return () => rowsOf(d) === R ? go() : d.toast('The table was changed in the meantime. Open the menu again'); };
 class LinkWin extends Win {
-  private readonly i: number; private readonly k: number; private readonly undo: Undo | null; private name: string; private url: string; private ok = false;
-  constructor(d: Desk, i: number, k: number, undo: Undo | null) { super(d); this.i = i; this.k = k; this.undo = undo; const l = linksIn(rowsOf(d)[i].b)[k]; this.name = l.name; this.url = l.url; this.back = `b-${i}`; this.does.save = () => this.save(); }
+  private readonly row: Row; private readonly made: string; private readonly k: number; private readonly undo: Unlink | null; private name: string; private url: string; private ok = false;
+  constructor(d: Desk, i: number, k: number, undo: Unlink | null) { super(d); this.row = rowsOf(d)[i]; this.made = this.row.b; this.k = k; this.undo = undo; const l = linksIn(this.made)[k]; this.name = l.name; this.url = l.url; this.back = `b-${i}`; this.does.save = () => this.save(); }
   label(): string { return this.undo ? 'Add a link' : 'Change link'; }
   html(): Html { return html`${head(this.label(), 'link-simple')}<div class="dlg"><label class="f">Text to show<input class="box" data-ln="name" data-k="ln-name" value="${this.name}" autocomplete="off"></label><label class="f">Web address<input class="box" data-ln="url" data-k="ln-url" value="${this.url}" placeholder="https://" autocomplete="off" spellcheck="false"></label><footer>${btn('Cancel', 'close', { k: 'cancel' })}${btn('Save link', 'save', { c: 'main' })}</footer></div>`; }
   override input(_: Desk, e: Event): void { const t = e.target as HTMLInputElement; if (t.dataset.ln === 'url') this.url = t.value; else if (t.dataset.ln) this.name = t.value; }
   override key(_: Desk, e: KeyboardEvent): boolean { if (e.key !== 'Enter' || !(e.target as HTMLElement).dataset.ln) return false; void this.save(); return true; }
   private async save(): Promise<void> {
-    const { d, i, k } = this, v = this.url.trim(), u = cleanUrl(/^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(v) ? `https://${v}` : v), n = this.name.replace(/\s+/g, ' ').trim();
+    const { d, k } = this, v = this.url.trim(), u = cleanUrl(/^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(v) ? `https://${v}` : v), n = this.name.replace(/\s+/g, ' ').trim();
     if (!u) { const e = this.box.querySelector<HTMLElement>('[data-ln=url]')!; e.setAttribute('aria-invalid', 'true'); e.focus(); return d.toast('Write the full address, starting with https://'); }
-    this.ok = true; this.close(); const set = (): void => { const r = rowsOf(d)[i]; if (r) r.b = withLink(r.b, k, { name: !n || /^https?:\/\/\S+$/i.test(n) ? u : n, url: u }); };
-    if (this.undo) { const back = this.undo; await d.act(() => { set(); store(d); return back; }, 'Link added'); } else await edit(d, set, 'Link saved'); d.focusKey(this.back);
+    const r = still(rowsOf(d), this.row, this.made); if (!r) return d.toast('The table was changed in the meantime. Close this and try again');
+    this.ok = true; this.close(); const set = (): void => { r.b = withLink(r.b, k, { name: !n || /^https?:\/\/\S+$/i.test(n) ? u : n, url: u }); };
+    if (this.undo) { const back = this.undo; await d.act(() => { set(); store(d); const { b } = r; return () => back(b); }, 'Link added'); } else await edit(d, set, 'Link saved'); d.focusKey(this.back);
   }
-  override closed(): void { if (!this.ok && this.undo) void Promise.resolve(this.undo()).then(() => this.d.draw()); }
+  override closed(): void { if (!this.ok && this.undo) { this.undo(this.made); this.d.draw(); } }
 }
-const openLink = (d: Desk, i: number, k: number, undo: Undo | null = null): void => { const l = linksIn(rowsOf(d)[i]?.b ?? '')[k]; if (l) new LinkWin(d, i, k, undo).show((l.name && !undo) || (undo && l.name !== 'Link') ? 'ln-url' : 'ln-name'); };
+const openLink = (d: Desk, i: number, k: number, undo: Unlink | null = null): void => { const l = linksIn(rowsOf(d)[i]?.b ?? '')[k]; if (l) new LinkWin(d, i, k, undo).show((l.name && !undo) || (undo && l.name !== 'Link') ? 'ln-url' : 'ln-name'); };
 export const cellOf = (n: Node | null | undefined): HTMLElement | null => ((n?.nodeType === 1 ? n as Element : n?.parentElement)?.closest<HTMLElement>('.tt:not(.eg) .cell')) ?? null;
 export function addLink(d: Desk): void {
   const doc = d.root.doc, s = doc.getSelection(), c = cellOf(s?.anchorNode); if (!s || !c?.matches('.tx') || !d.root.contains(c)) return d.toast('Click in the table first, where the link should go');
   const at = s.anchorNode!, on = (at.nodeType === 1 ? at as Element : at.parentElement)?.closest('a'), i = +c.dataset.r!; if (on) return openLink(d, i, [...c.querySelectorAll('a')].indexOf(on));
-  const h = d.plugin.ho, format = d.ho.mode === 'format', was = copyRows(rowsOf(d)), undo = (): void => { if (format) d.s.format = was; else h.rows = was; store(d); };
+  const h = d.plugin.ho, format = d.ho.mode === 'format', row = rowsOf(d)[i], was = row.b, undo: Unlink = b => { const r = still(format ? d.s.format : h.rows, row, b); if (!r) return d.toast('Not undone, because the text was changed after that'); r.b = was; if (format) d.plugin.save(); else h.touch(); };
   doc.execCommand('insertHTML', false, html`<a href="#new">${s.toString().replace(/\s+/g, ' ').trim() || 'Link'}</a>`.text); const k = [...c.querySelectorAll('a')].findIndex(a => a.getAttribute('href') === '#new'); rowsOf(d)[i].b = textOf(c, true); if (k >= 0) openLink(d, i, k, undo);
 }
 export function linkMenu(d: Desk, a: HTMLElement): void {
   const c = a.closest<HTMLElement>('.tx'); if (!c) return; const i = +c.dataset.r!, k = [...c.querySelectorAll('a')].indexOf(a as HTMLAnchorElement), l = linksIn(rowsOf(d)[i].b)[k]; if (!l) return;
-  d.menu(a, [{ p: l.url || 'This link has no web address yet.' }, l.url && { t: 'Open link', i: 'arrow-square-out', go: () => d.openUrl(l.url) }, { t: l.url ? 'Change link' : 'Add the web address', i: 'link-simple', go: () => openLink(d, i, k) }, !l.bare && { t: 'Remove link, keep the text', i: 'x', go: () => edit(d, () => { const r = rowsOf(d)[i]; r.b = withLink(r.b, k, null); }, 'Link removed') }], 'Link');
+  d.menu(a, [{ p: l.url || 'This link has no web address yet.' }, l.url && { t: 'Open link', i: 'arrow-square-out', go: () => d.openUrl(l.url) }, { t: l.url ? 'Change link' : 'Add the web address', i: 'link-simple', go: steady(d, () => openLink(d, i, k)) }, !l.bare && { t: 'Remove link, keep the text', i: 'x', go: steady(d, () => edit(d, () => { const r = rowsOf(d)[i]; r.b = withLink(r.b, k, null); }, 'Link removed')) }], 'Link');
 }
 
 /* ── typing ── */
@@ -170,7 +178,7 @@ export function after(d: Desk): void {
 }
 
 const rowMenu: Action = (d, a, el) => {
-  const i = +a, n = rowsOf(d).length, name = rowsOf(d)[i]?.h || 'Row', go = (fn: (R: Row[]) => void, m: string, k: string) => async () => { await edit(d, () => fn(rowsOf(d)), m); d.focusKey(k); }, shift = (by: number) => (R: Row[]): void => { R.splice(i + by, 0, ...R.splice(i, 1)); };
+  const i = +a, n = rowsOf(d).length, name = rowsOf(d)[i]?.h || 'Row', go = (fn: (R: Row[]) => void, m: string, k: string) => steady(d, async () => { await edit(d, () => fn(rowsOf(d)), m); d.focusKey(k); }), shift = (by: number) => (R: Row[]): void => { R.splice(i + by, 0, ...R.splice(i, 1)); };
   d.menu(el, [i > 0 && { t: 'Move up', i: 'arrow-up', go: go(shift(-1), 'Row moved up', `rw-${i - 1}`) }, i < n - 1 && { t: 'Move down', i: 'arrow-down', go: go(shift(1), 'Row moved down', `rw-${i + 1}`) }, { t: 'Add a row below', i: 'plus', go: go(R => { R.splice(i + 1, 0, { h: '', b: '' }); }, 'Row added', `h-${i + 1}`) }, '-', { t: 'Delete row', i: 'trash', go: go(R => { R.splice(i, 1); }, `${name} deleted`, `rw-${Math.max(0, i - 1)}`) }], `Row ${name}`);
 };
 export const does: Record<string, Action> = {

@@ -5,11 +5,18 @@ An Obsidian plugin for daily security operations work. It works on notes in your
 | Screen | What it does |
 | --- | --- |
 | Board | Case notes as a Kanban board with severity, alert type, progress and SLA clocks. |
-| Tasks | A second board for tasks, requests and goals. |
+| Tasks | Your own boards for tasks, requests and goals. Add, rename, colour or delete a board, and move tasks between them. |
 | Handover | A two-column handover table, typed in place and copied as a table for Teams. |
 | Lookup | Checks IPs, domains, URLs, hashes and email addresses and gives one score with its reasons. |
 | Intel | Reads daily threat hunt notes, one at a time or as a tracker table. |
 | Phishing | Takes one `.eml` file apart: sender, authentication, links, attachments, route and headers. |
+
+You can also:
+
+- **Right-click an indicator** in a ticket or a note for Defang, Copy defanged, Refang and Decode. Nothing has to be selected.
+- **Insert a timeline of events, steps to tick off, or a process tree** from the right-click menu or with a command. It is saved as a plain bullet list below one hidden line. An empty one can be filled from what the note already tells, and labels, people, computers and encoded commands are read from the words. In a process tree, click the icon of a line to say what it is, such as a browser, a script or a registry key, or to mark it as suspicious. What is read is only shown, can be wrong, and is never a verdict. Drag the grip at the end of an event, step or process to move it. The calendar button on an event, and beside each time field of a ticket, picks the date and time.
+- **Attach pictures and documents** to a ticket, task or goal: drop them, paste a screenshot, or press Attach. They are kept in an `attachments` folder next to the note.
+- **Add tags** to a ticket, task or goal.
 
 ## Network use and accounts
 
@@ -41,11 +48,11 @@ In **Settings, SOC Desk** you can change:
 
 ## Limits of the phishing checks
 
-The checks help an analyst and do not replace one. Look-alike domains are not detected, a forged second `Authentication-Results` header can supply a missing result, and links inside HTML attachments are not listed.
+The checks help an analyst and do not replace one. Look-alike domains are only pointed out for the names you list under **Settings, SOC Desk, Names worth copying**. A pass in an `Authentication-Results` header only counts when the receiving server wrote it, so check the raw headers when a result is missing. Links in attached pages, invitations and PDFs are listed, but archives inside archives are not opened.
 
 ## Setting up
 
-Folders for cases, handovers, hunt notes, emails and tasks are set under **Settings, SOC Desk**. Cases are notes with the property `pm-task: true`, the format used by the Responder plugin.
+Folders for cases, handovers, hunt notes, emails and tasks are set under **Settings, SOC Desk**. They follow when you rename or move a folder in Obsidian. Cases are notes with the property `pm-task: true`, the format used by the Responder plugin.
 
 ## Credits
 

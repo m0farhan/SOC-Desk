@@ -14,8 +14,8 @@ export interface Piece { from: number; to: number; seen: [from: number, to: numb
 export interface Row { kind: 'text' | 'li' | 'hd' | 'qt' | 'code' | 'gap'; from: number; at: number; to: number; depth: number; mark: string; pairs: Pair[]; pieces: Piece[]; edge: string; hint?: boolean; under: Row | null; tl?: Part }
 
 export const LIST = /^(\s*)([-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?/;
-const CODE = /(`+)(.+?)\1(?!`)/g, ESCAPED = /\\(?!==|\*\*)[!-/:-@[-`{-~]/g, WIKI = /!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, LINK = /!?\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g;
-/** ESCAPED leaves out a backslash before a closing sign: ==C:\Temp\== is a marked folder. An opening sign has a word right after it. That tells ==marked== from the == at the end of an encoded value. */
+const CODE = /(`+)(.+?)\1(?!`)/g, ESCAPED = /\\(?!==|\*\*)[!-/:-@[-`{-~]/g, WIKI = /!?\[\[([^[\]|]+)(?:\|([^\]]+))?\]\]/g, LINK = /!?\[([^[\]]+)\]\((?:[^()]|\([^()]*\))*\)/g;
+/** A link never runs over another [, or a long row of them would be read again from every one. ESCAPED leaves out a backslash before a closing sign: ==C:\Temp\== is a marked folder. An opening sign has a word right after it. That tells ==marked== from the == at the end of an encoded value. */
 const MARKED: [Look, RegExp][] = [['mark', /==(?!\s)(.+?)==/g], ['s', /~~(?!\s)(.+?)~~/g]];
 
 function inline(t: string, at: number, notes: [number, number][]): Pick<Row, 'pairs' | 'pieces'> {
@@ -25,6 +25,7 @@ function inline(t: string, at: number, notes: [number, number][]): Pick<Row, 'pa
   const piece = (a: number, b: number, seen: [number, number] | null, link?: boolean): void => { pieces.push({ from: at + a, to: at + b, seen: seen && [at + seen[0], at + seen[1]], link }); off(a, b); };
   const pair = (look: Look, i: number, n: number, sign: number): void => { pairs.push({ look, a: at + i, from: at + i + sign, to: at + i + n - sign, b: at + i + n }); };
   for (const [a, b] of notes) if (b > at) piece(Math.max(0, a - at), Math.min(t.length, b - at), null);
+  if (t.length > 20_000) return { pairs, pieces }; // a pasted log on one line: looking for bold words and links in it would take seconds, and every menu asks
   each(CODE, (i, all, x) => { pair('code', i, all.length, x[1].length); off(i, i + all.length); });
   each(ESCAPED, i => piece(i, i + 2, [i + 1, i + 2]));
   each(WIKI, (i, all, x) => { const end = i + all.length - 2; piece(i, end + 2, [end - (x[2] ?? x[1].replace(/^.*\//, '')).length, end], true); });
@@ -58,7 +59,7 @@ export function parse(text: string, open = -1): Row[] {
       return;
     }
     const li = t.match(LIST), hd = t.match(/^#{3,6}\s+/), qt = t.match(/^>\s?/), at = from + (li ?? hd ?? qt ?? t.match(/^\s*/)!)[0].length; let depth = 0;
-    if (li) { const n = li[1].replace(/\t/g, '    ').length; while (indents.length && indents[indents.length - 1] >= n) indents.pop(); depth = Math.min(4, indents.length); indents.push(n); } else if (!/^\s/.test(t)) indents.length = 0;
+    if (li) { const n = li[1].replace(/\t/g, '    ').length; while (indents.length && indents[indents.length - 1] >= n) indents.pop(); depth = indents.length; indents.push(n); } else if (!/^\s/.test(t)) indents.length = 0;
     row(li ? 'li' : hd ? 'hd' : qt ? 'qt' : 'text', from, at, to, { depth, mark: !li ? '' : li[3] ? (li[3] === ' ' ? '☐' : '☑') : /\d/.test(li[2]) ? li[2] : '•', under: li || hd || qt ? null : bullet(t), ...inline(text.slice(at, to), at, mine) });
   });
   if (text.includes('%% timeline')) timelines(text, rows);

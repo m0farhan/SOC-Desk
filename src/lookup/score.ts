@@ -6,7 +6,9 @@ export type SourceName = 'VirusTotal' | 'AbuseIPDB' | 'abuse.ch' | 'IPQualitySco
  * share: how bad it looks, 0 to 1. null: the source answered but has no record, which says nothing either way.
  * worry: this source alone is a reason to look closer, so the score never drops to "No threat found".
  */
-export interface Answer { share: number | null; worry?: boolean; head: string; more: string[]; facts?: [string, string][]; link?: string }
+export interface Answer { share: number | null; worry?: boolean; head: string; more: string[]; facts?: [string, string][]; link?: string;
+  /** Only the site of a link was checked, not the link. */
+  part?: boolean }
 export type Result = Answer | { fail: string };
 export interface Entry { v: string; t: Kind; own: '' | 'company' | 'internal'; state: 'odd' | 'own' | 'ready' | 'checking' | 'done'; at: number; r: Partial<Record<SourceName, Result>>;
   /** What a source is waiting for, while it has not answered yet. */
@@ -37,12 +39,13 @@ export function score(e: Entry, points: Record<string, number>, hasKey: (n: Sour
     else if (!x) skip.push([n, hasKey(n) ? 'not asked' : 'no key added']);
     else if ('fail' in x) fail.push([n, x.fail]);
     else if (x.share == null) skip.push([n, x.head.charAt(0).toLowerCase() + x.head.slice(1)]);
-    else if (max > 0) rows.push({ n, max, share: x.share, pts: Math.round(x.share * max), a: x });
+    else if (!max && !x.worry) skip.push([n, 'set to 0 points']);
+    else rows.push({ n, max, share: x.share, pts: Math.round(x.share * max), a: x });
   }
   rows.sort((a, b) => b.pts - a.pts);
-  const got = rows.reduce((a, x) => a + x.pts, 0), of = rows.reduce((a, x) => a + x.max, 0), n = of ? Math.max(Math.round(got / of * 100), rows.some(x => x.a.worry) ? 20 : 0) : 0, o = { rows, fail, skip, got, of };
+  const got = rows.reduce((a, x) => a + x.pts, 0), of = rows.reduce((a, x) => a + x.max, 0), n = Math.max(of ? Math.round(got / of * 100) : 0, rows.some(x => x.a.worry) ? 20 : 0), o = { rows, fail, skip, got, of };
   return n >= 60 ? { ...o, cls: 'late', icon: 'warning-circle', label: 'Likely malicious', n }
     : n >= 20 ? { ...o, cls: 'risk', icon: 'warning', label: 'Suspicious', n } // a source that failed cannot take a concern away
-    : fail.length || !of ? { ...o, cls: 'idle', icon: 'question', label: 'Not enough to say' } : { ...o, cls: 'ok', icon: 'check-circle', label: 'No threat found', n };
+    : fail.length || !of || rows.every(x => x.a.part) ? { ...o, cls: 'idle', icon: 'question', label: 'Not enough to say' } : { ...o, cls: 'ok', icon: 'check-circle', label: 'No threat found', n };
 }
 export const rank = (e: Entry, s: Scored): number => s.n ?? (e.state === 'done' ? 19.5 : e.state === 'checking' ? -1 : -3);

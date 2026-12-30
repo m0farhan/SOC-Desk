@@ -10,9 +10,15 @@ export const COLS = ['Date', 'Severity', 'Status', 'Source', 'Threat Type', 'Hun
 export const colKey = (label: string): string => label.toLowerCase().replace(/[(/].*$/, '').trim();
 
 const isHead = (r: string[]): boolean => { const k = r.map(c => colKey(c.replace(/\*\*/g, ''))); return k.includes('date') && k.includes('severity'); };
+/** The heading of another table, such as a legend: the first line of a table, with a line of dashes under it. A tracker goes on after an empty line, but not past this. */
+const other = (L: string[], n: number): boolean => !L[n - 1]?.trim().startsWith('|') && /^\s*\|[\s|:-]*-[\s|:-]*$/.test(L[n + 1] ?? '');
 export function readTracker(text: string): Tracker | null {
-  const g = grid(text.replace(/\r/g, '')), at = g.findIndex(isHead); if (at < 0) return null;
-  const cols = g[at].map(c => c.replace(/\*\*/g, '').trim()); return { cols, rows: g.slice(at + 1).filter(r => !isHead(r)).map(r => Object.fromEntries(cols.map((c, i) => [colKey(c), r[i] ?? '']))) };
+  let cols: string[] | null = null, head: string[] | null = null; const out: Record<string, string>[] = [], L = text.replace(/\r/g, '').split('\n');
+  L.forEach((l, n) => {
+    const r = grid(l)[0]; if (!r) return; if (isHead(r)) { head = r.map(c => c.replace(/\*\*/g, '').trim()); cols ??= head; return; }
+    if (other(L, n)) head = null; if (head) out.push(Object.fromEntries(head.map((c, i) => [colKey(c), r[i] ?? ''])));
+  });
+  return cols && { cols, rows: out };
 }
 
 const STRUCK = /^~~([\s\S]*)~~$/, noteIn = (t: string): string => (t.replace(/~~/g, '').match(/\[\[([^\]|#]+)/)?.[1] ?? '').replace(/^.*\//, '').replace(/\.md$/, '').trim();
@@ -33,9 +39,9 @@ export const stateOf = (t: string): State => { const v = t.replace(/[~*]/g, '').
 /** Writes the status in the rows that are meant and leaves every other character alone. A struck row stays struck, and columns that are lined up with spaces stay lined up. */
 function rows(text: string, status: string, mine: (r: Record<string, string>) => boolean): string {
   let head: string[] | null = null, wide: number[] = [];
-  return text.split('\n').map(l => {
-    if (!l.trim().startsWith('|')) { head = null; return l; } const raw = l.split(/(?<!\\)\|/), c = raw.slice(1, -1).map(x => x.replace(/\\\|/g, '|').trim());
-    if (isHead(c)) { wide = raw.slice(1, -1).map(x => x.length); head = c.map(x => colKey(x.replace(/\*\*/g, ''))); return l; } const at = head?.indexOf('status') ?? -1; if (!head || at < 0 || at >= c.length || c.every(x => !x || /^:?-+:?$/.test(x)) || !mine(Object.fromEntries(head.map((k, i) => [k, c[i] ?? ''])))) return l;
+  return text.split('\n').map((l, n, L) => {
+    if (!l.trim().startsWith('|')) return l; const raw = l.split(/(?<!\\)\|/), c = raw.slice(1, -1).map(x => x.replace(/\\\|/g, '|').trim());
+    if (isHead(c)) { wide = raw.slice(1, -1).map(x => x.length); head = c.map(x => colKey(x.replace(/\*\*/g, ''))); return l; } if (other(L, n)) head = null; const at = head?.indexOf('status') ?? -1; if (!head || at < 0 || at >= c.length || c.every(x => !x || /^:?-+:?$/.test(x)) || !mine(Object.fromEntries(head.map((k, i) => [k, c[i] ?? ''])))) return l;
     const was = raw[at + 1], rest = c.map((_, i) => i).filter(i => i !== at), lined = rest.filter(i => raw[i + 1].length === wide[i]).length > rest.length / 2, v = STRUCK.test(was.trim()) ? `~~${status}~~` : status, end = was.endsWith('\r') ? '\r' : ''; raw[at + 1] = ` ${v} `.padEnd(lined ? wide[at] : 0) + end; return raw.join('|');
   }).join('\n');
 }
@@ -43,10 +49,10 @@ function rows(text: string, status: string, mine: (r: Record<string, string>) =>
 export const setInTracker = (text: string, file: string, status: string): string => rows(text, status, r => noteIn(r['hunt note'] ?? '') === file);
 /** In the hunt note: its Status line, and its own copy of the tracker row. */
 export function setInNote(text: string, status: string): string {
-  const L = text.split('\n'); let fence = false, at = -1, after = -1; for (let i = 0; i < L.length && !/^## /.test(L[i]); i++) { if (L[i].startsWith('```')) fence = !fence; if (fence) continue; if (/^\*\*Status:\*\*/.test(L[i])) { at = i; break; } if (/^\*\*(Severity|Date|Analyst|Shift):\*\*/.test(L[i]) || (after < 0 && /^# /.test(L[i]))) after = i; }
+  const L = text.split('\n'), top = L[0].trim() === '---' ? L.findIndex((l, i) => i > 0 && l.trim() === '---') + 1 : 0; let fence = false, at = -1, after = -1; for (let i = top; i < L.length && !/^## /.test(L[i]); i++) { if (L[i].startsWith('```')) fence = !fence; if (fence) continue; if (/^\*\*Status:\*\*/.test(L[i])) { at = i; break; } if (/^\*\*(Severity|Date|Analyst|Shift):\*\*/.test(L[i]) || (after < 0 && /^# /.test(L[i]))) after = i; }
   if (at >= 0) L[at] = L[at].replace(/^(\*\*Status:\*\*[ \t]*)[^\r]*/, (_, a: string) => `${/\s$/.test(a) ? a : `${a} `}${status}`); else if (after >= 0) L.splice(after + 1, 0, ...(/^# /.test(L[after]) ? ['', `**Status:** ${status}`] : [`**Status:** ${status}`]));
-  else { const top = L[0] === '---' ? L.indexOf('---', 1) + 1 : 0; L.splice(top, 0, `**Status:** ${status}`, ''); } // no heading and no fields: at the very top
-  const t = L.join('\n'), from = t.search(/^## .*tracker row.*$/im); if (from < 0) return t; let first = true; return t.slice(0, from) + rows(t.slice(from), status, () => { const f = first; first = false; return f; });
+  else L.splice(top, 0, `**Status:** ${status}`, ''); // no heading and no fields: at the very top
+  const t = L.join('\n'), from = t.search(/^## .*tracker row.*$/im); if (from < 0) return t; const to = t.indexOf('\n## ', from) + 1 || t.length; let first = true; return t.slice(0, from) + rows(t.slice(from, to), status, () => { const f = first; first = false; return f; }) + t.slice(to);
 }
 /** "[a[.]b], [c]" is a and c. Text outside the brackets counts too. */
 export const items = (t: string): string[] => { const L: string[] = [], rest = t.replace(/\[((?:[^[\]]|\[[^[\]]*\])+)\]/g, (_, v: string) => { L.push(v.trim()); return ','; }); return [...L, ...rest.split(/[,;]/).map(x => x.trim())].filter(Boolean); };

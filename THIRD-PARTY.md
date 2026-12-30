@@ -2,7 +2,7 @@
 
 ## Responder
 
-The files in `src/vendor/responder` (reading emails, headers, attachments and PDFs, and recognising indicators) come from the Responder plugin for Obsidian.
+The files in `src/vendor/responder` (reading emails, headers, attachments and PDFs, and recognising indicators) come from the Responder plugin for Obsidian. Some of them were changed for SOC Desk.
 
 ```
 MIT License

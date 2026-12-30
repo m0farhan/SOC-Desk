@@ -110,10 +110,14 @@ const form = (o: Record<string, string>): string => new URLSearchParams(o).toStr
 const UNREADABLE: Result = { fail: 'It sent something that could not be read.' };
 
 /** One source, one indicator. Never throws: whatever goes wrong becomes a reason that can be shown. */
-export async function ask(n: SourceName, kind: Kind, value: string, key: string, own: string[], send: Send, tell: (s: string) => void = () => undefined, gone: () => boolean = () => false): Promise<Result> {
+export async function ask(n: SourceName, kind: Kind, value: string, key: string, own: string[], send: Send, tell?: (s: string) => void, gone?: () => boolean): Promise<Result> {
+  const r = await answer(n, kind, value, key, own, send, tell, gone); if (kind !== 'URL' || n === 'urlscan.io' || 'fail' in r || r.share == null || !(n === 'IPQualityScore' || carriesOwn(value, own))) return r;
+  return { ...r, part: true, more: [...r.more, `Only the site ${defang(hostOf(value))} was checked, not the whole link`] };
+}
+async function answer(n: SourceName, kind: Kind, value: string, key: string, own: string[], send: Send, tell: (s: string) => void = () => undefined, gone: () => boolean = () => false): Promise<Result> {
   let k = kind, v = value; const host = hostOf(value);
   if (k === 'URL' && (n === 'IPQualityScore' || carriesOwn(value, own))) { v = host; k = typeOf(host); if (!k) return { fail: 'The host in this link could not be read.' }; }
-  const get = async (r: Ask, read: (b: J) => Result, none = 404): Promise<Result> => { const x = await send(r); return x.status === 200 ? (x.body && typeof x.body === 'object' ? read(x.body as J) : UNREADABLE) : x.status === none ? NO_RECORD : { fail: refusal(x.status) }; };
+  const get = async (r: Ask, read: (b: J) => Result, none = n === 'VirusTotal' ? 404 : 0): Promise<Result> => { const x = await send(r); return x.status === 200 ? (x.body && typeof x.body === 'object' ? read(x.body as J) : UNREADABLE) : x.status === none ? NO_RECORD : { fail: refusal(x.status) }; };
   try {
     if (n === 'VirusTotal') {
       if (!await turn(tell, gone)) return { fail: 'It was not asked.' }; const part = isHash(k) ? 'files' : k === 'URL' ? 'urls' : k === 'Domain' ? 'domains' : 'ip_addresses';
@@ -131,6 +135,6 @@ export async function ask(n: SourceName, kind: Kind, value: string, key: string,
     const jobs: ['ThreatFox' | 'URLhaus' | 'MalwareBazaar', Ask][] = isHash(k)
       ? [['MalwareBazaar', { url: 'https://mb-api.abuse.ch/api/v1/', method: 'POST', contentType: 'application/x-www-form-urlencoded', headers: { 'Auth-Key': key }, body: form({ query: 'get_info', hash: v }) }], ...(k === 'SHA-1 hash' ? [] : [['ThreatFox', fox({ query: 'search_hash', hash: v })] as ['ThreatFox', Ask]])]
       : [['ThreatFox', fox({ query: 'search_ioc', search_term: v, exact_match: true })], ...(k === 'IPv6 address' ? [] : [['URLhaus', k === 'URL' ? haus('url', { url: v }) : haus('host', { host: v })] as ['URLhaus', Ask]])];
-    return joinAbuseCh(await Promise.all(jobs.map(async ([on, r]) => { try { const x = await send(r); return x.status === 200 ? readAbuseCh(on, (x.body ?? {}) as J, v) : x.status === 404 ? null : `${on}: ${refusal(x.status).replace(/^It /, 'it ')}`; } catch { return `${on} could not be reached.`; } })), [...new Set(jobs.map(j => j[0]))]);
+    return joinAbuseCh(await Promise.all(jobs.map(async ([on, r]) => { try { const x = await send(r); return x.status === 200 || (x.status === 404 && NOT_LISTED.test(txt(obj(x.body).query_status))) ? readAbuseCh(on, (x.body ?? {}) as J, v) : `${on}: ${refusal(x.status).replace(/^It /, 'it ')}`; } catch { return `${on} could not be reached.`; } })), [...new Set(jobs.map(j => j[0]))]);
   } catch (e) { return { fail: e instanceof Error && e.message === 'timeout' ? 'It took longer than 20 seconds.' : 'It could not be reached.' }; }
 }

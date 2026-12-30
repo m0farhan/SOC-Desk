@@ -4,6 +4,7 @@ import { keyOf, type Settings } from '../settings.ts';
 import { isHash, ownedBy, refang, typeOf } from './ioc.ts';
 import { NAMES, SOURCES, rank, score, type Entry, type Scored, type SourceName } from './score.ts';
 import { ask, type Send } from './sources.ts';
+import { unwrapUrl } from '../vendor/responder/soc/phish.ts';
 
 const PATIENCE = 20_000;
 export const send: Send = async r => {
@@ -13,9 +14,13 @@ export const send: Send = async r => {
 
 /** The words of a pasted text that can be indicators. Plain words such as "IP:" are left out, a value that is mistyped is kept so it can be pointed out. */
 export const split = (text: string): string[] => [...new Set(text.split(/\s+/).map(w => refang(w.replace(/^[("'<`*|]+|[)"'>`*|.,;]+$/g, '').replace(/^((?:\d{1,3}\.){3}\d{1,3}):\d+$/, '$1'))).filter(w => w && !/^[a-z]{1,24}:?$/i.test(w) && !/^[-*>•|#]+$/.test(w)))];
+/** A link that a mail gateway rewrote (Safe Links) is checked as the link it leads to: the gateway's own site says nothing, and its address holds the reader's. */
+const inner = (v: string): string => { const to = typeOf(v) === 'URL' ? unwrapUrl(v).target : ''; return typeOf(to) === 'URL' ? to : v; };
 
 export class Lookups {
   text = ''; list: Entry[] = []; sel = 0; msg = ''; fresh = false; sending: Send = send;
+  /** Values another screen handed over, and the text they were put in the box as. A link is looked up exactly as it was, until that text is changed. */
+  given: { text: string; values: string[] } | null = null;
   private readonly app: App; private readonly cfg: () => Settings; private readonly changed: () => void;
   constructor(app: App, cfg: () => Settings, changed: () => void) { this.app = app; this.cfg = cfg; this.changed = changed; }
   hasKey = (n: SourceName): boolean => !!keyOf(this.app, n);
@@ -25,7 +30,7 @@ export class Lookups {
 
   /** Looks up everything in the box, or one entry again. */
   async start(only?: Entry): Promise<void> {
-    if (!only) { this.list = split(this.text).map(this.entry); this.sel = 0; this.msg = this.list.length ? '' : 'Paste at least one IP, domain, URL or hash first.'; }
+    if (!only) { this.list = [...new Set((this.given?.text === this.text ? this.given.values : split(this.text)).map(inner))].map(this.entry); this.sel = 0; this.msg = this.list.length ? '' : 'Paste at least one IP, domain, URL or hash first.'; }
     const L = (only ? [only] : this.list).filter(e => e.state === 'ready' || e.state === 'done'), mine = this.list; if (!L.length) { void this.notes(this.list); return this.changed(); }
     for (const e of L) Object.assign(e, { state: 'checking', r: {}, wait: {}, seen: null }); this.fresh = true; void this.notes(only ? L : this.list); this.changed();
     await Promise.all(L.map(async e => {

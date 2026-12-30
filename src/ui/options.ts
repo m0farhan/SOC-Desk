@@ -1,37 +1,42 @@
 /** The plugin's page in Obsidian's settings. */
 import { Notice, PluginSettingTab, SettingGroup, TFile, TFolder, debounce, type App, type Setting } from 'obsidian';
-import { KINDS } from '../cases/model.ts';
+import { KINDS, type Status } from '../cases/model.ts';
 import { BUILT_KINDS, SEV_COLOURS, customDefaults } from '../custom.ts';
 import { WORK } from '../cases/tasks.ts';
 import type SocDesk from '../main.ts';
-import { defaults, readResponder } from '../settings.ts';
+import { badRules } from '../lookup/ioc.ts';
+import { defaults, readResponder, type Place } from '../settings.ts';
 import { span } from '../util.ts';
 import { TABS } from './desk.ts';
 import ICONS from './icons.json';
 
-type Folder = 'tasks' | 'cases' | 'newCases' | 'handovers' | 'hunts' | 'tracker' | 'emails';
-const FOLDERS: [Folder, string, string][] = [['cases', 'Case notes', 'Every case note in this folder and below it is on the board.'], ['newCases', 'New cases', 'Where a case you add on the board is saved.'], ['tasks', 'Tasks and goals', 'Every task, request and goal in this folder and below it is on the Tasks screen.'], ['handovers', 'Handovers', 'Each handover is saved here as its own note.'], ['hunts', 'Daily hunts', 'Your daily threat intel notes. They are only read.'], ['tracker', 'Hunts tracker', 'The note with one table row for every hunt. It gives the Intel table its columns.'], ['emails', 'Reported emails', 'Emails saved here are listed on the Phishing screen.']];
+const FOLDERS: [Place, string, string][] = [['cases', 'Case notes', 'Every case note in this folder and below it is on the board.'], ['newCases', 'New cases', 'Where a case you add on the board is saved.'], ['tasks', 'Tasks and goals', 'Every task, request and goal in this folder and below it is on the Tasks screen.'], ['handovers', 'Handovers', 'Each handover is saved here as its own note.'], ['hunts', 'Daily hunts', 'Your daily threat intel notes. Only the status of a hunt is ever changed in them.'], ['tracker', 'Hunts tracker', 'The note with one table row for every hunt. It gives the Intel table its columns.'], ['emails', 'Reported emails', 'Emails saved here are listed on the Phishing screen.']];
 /** A new id that no other entry has, made from the name. */
 const idFor = (name: string, taken: string[]): string => { const base = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'item'; let id = base; for (let i = 2; taken.includes(id); i++) id = `${base}-${i}`; return id; };
 
 export class Options extends PluginSettingTab {
   override icon = 'shield-check'; private readonly own: SocDesk;
+  /** The button that gets the focus once the page is drawn again, when it is no longer in the same place. */
+  private goTo = '';
   constructor(app: App, own: SocDesk) { super(app, own); this.own = own; }
   override display(): void {
-    const { containerEl: el, own } = this, { s } = own, at = el.scrollTop; el.empty();
+    const { containerEl: el, own } = this, { s } = own, at = el.scrollTop;
+    const all = (): HTMLElement[] => [...el.querySelectorAll<HTMLElement>('input,select,textarea,button,.clickable-icon')], had = all().indexOf(el.doc.activeElement as HTMLElement), { goTo } = this; this.goTo = ''; el.empty();
     const again = debounce(() => void own.reread(), 700, true), done = (): void => { own.save(); own.refresh(); };
     /** For what changes how notes are read, such as the lists and columns. */
     const reread = (): void => { own.save(); own.custom(); again(); }, redo = (): void => { reread(); this.display(); };
     const lines = (t: string): string[] => [...new Set(t.split(/[\n,]/).map(x => x.trim()).filter(Boolean))], area = (x: Setting, now: string[], hint: string, set: (v: string[]) => void): void => { x.addTextArea(t => { t.setPlaceholder(hint).setValue(now.join('\n')).onChange(v => { set(lines(v)); done(); }); t.inputEl.rows = 4; }); };
-    const move = <T>(x: Setting, list: T[], i: number, keep: () => boolean = () => true): void => {
-      x.addExtraButton(b => b.setIcon('arrow-up').setTooltip('Move up').setDisabled(!i).onClick(() => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; redo(); }));
-      x.addExtraButton(b => b.setIcon('arrow-down').setTooltip('Move down').setDisabled(i === list.length - 1).onClick(() => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; redo(); }));
-      x.addExtraButton(b => b.setIcon('trash').setTooltip('Remove').onClick(() => { if (!keep()) return; list.splice(i, 1); redo(); }));
+    /** ok: whether the list may be like this. key: the name of the list, to find the arrow of the row that moved again. */
+    const move = <T>(key: string, x: Setting, list: T[], i: number, ok: (next: T[]) => boolean): void => {
+      const go = (to: number): void => { const next = list.filter((_, k) => k !== i); if (to >= 0) next.splice(to, 0, list[i]); if (!ok(next)) return; list.splice(0, list.length, ...next); if (to >= 0) this.goTo = `${key}-${to < i ? 'up' : 'down'}-${to}`; redo(); };
+      x.addExtraButton(b => { b.setIcon('arrow-up').setTooltip('Move up').setDisabled(!i).onClick(() => go(i - 1)); b.extraSettingsEl.dataset.socd = `${key}-up-${i}`; });
+      x.addExtraButton(b => { b.setIcon('arrow-down').setTooltip('Move down').setDisabled(i === list.length - 1).onClick(() => go(i + 1)); b.extraSettingsEl.dataset.socd = `${key}-down-${i}`; });
+      x.addExtraButton(b => b.setIcon('trash').setTooltip('Remove').onClick(() => go(-1)));
     };
     const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
     /** A new column or verdict gets its name before it exists, because its id is made from the name and is written into notes. */
-    const adder = (g: SettingGroup, hint: string, button: string, taken: (n: string) => boolean, add: (n: string) => void): void => { g.addSetting(x => { let name = ''; x.addText(t => t.setPlaceholder(hint).onChange(v => { name = v.trim(); })).addButton(b => b.setButtonText(button).onClick(() => { if (!name) { new Notice('Type a name first'); return; } if (taken(name)) { new Notice(`"${name}" is already there`); return; } add(name); redo(); })); }); };
-    const reset = (g: SettingGroup, name: string, run: () => void): void => { g.addSetting(x => x.setName(name).addButton(b => b.setButtonText('Reset').onClick(() => { run(); redo(); }))); };
+    const adder = (g: SettingGroup, hint: string, button: string, taken: (n: string) => boolean, add: (n: string) => void): void => { g.addSetting(x => { let name = ''; x.addText(t => t.setPlaceholder(hint).onChange(v => { name = v.trim(); })).addButton(b => { b.buttonEl.dataset.socd = button; b.setButtonText(button).onClick(() => { if (!name) { new Notice('Type a name first'); return; } if (taken(name)) { new Notice(`"${name}" is already there`); return; } add(name); this.goTo = button; redo(); }); }); }); };
+    const reset = (g: SettingGroup, name: string, run: () => void): void => { g.addSetting(x => x.setName(name).addButton(b => { b.buttonEl.dataset.socd = name; b.setButtonText('Reset').onClick(() => { run(); this.goTo = name; redo(); }); })); };
 
     const you = new SettingGroup(el).setHeading('You and your team');
     you.addSetting(x => x.setName('Your name').setDesc('New cases are assigned to this name.').addText(t => t.setPlaceholder('Your name').setValue(s.me).onChange(v => { s.me = v.trim(); done(); })));
@@ -42,11 +47,12 @@ export class Options extends PluginSettingTab {
 
     const cols = new SettingGroup(el).setHeading('Board columns');
     cols.addSetting(x => x.setDesc('Used by the Board and Tasks screens. "Finished" marks the columns where work counts as done. A note in a removed column shows in the first one.'));
-    const enough = (i: number): boolean => { const left = s.statuses.filter((_, k) => k !== i), ok = left.some(y => y.done) && left.some(y => !y.done); if (!ok) new Notice('Keep at least one open and one finished column'); return ok; };
+    /** The first column takes new work and notes with an unknown status, so it has to be an open one. */
+    const fits = (L: Status[]): boolean => { const both = L.some(y => y.done) && L.some(y => !y.done), ok = both && !L[0].done; if (!ok) new Notice(both ? 'The first column has to be an open one' : 'Keep at least one open and one finished column'); return ok; };
     s.statuses.forEach((c, i) => cols.addSetting(x => {
       x.setName(`Column ${i + 1}`).setDesc(c.done ? 'Finished: work here counts as done.' : 'Open: the switch marks it finished.').addText(t => t.setValue(c.label).onChange(v => { const bad = !v.trim() || s.statuses.some(y => y !== c && same(y.label, v)); t.inputEl.toggleClass('mod-warning', bad); if (bad) return; c.label = v.trim(); reread(); }))
-        .addToggle(t => t.setTooltip('Finished').setValue(c.done).onChange(v => { if (s.statuses.every((y, k) => (k === i ? v : y.done) === v)) { new Notice('Keep at least one open and one finished column'); this.display(); return; } c.done = v; redo(); }));
-      move(x, s.statuses, i, () => enough(i));
+        .addToggle(t => t.setTooltip('Finished').setValue(c.done).onChange(v => { if (!fits(s.statuses.map((y, k) => k === i ? { ...y, done: v } : y))) { this.display(); return; } c.done = v; redo(); }));
+      move('column', x, s.statuses, i, fits);
     }));
     adder(cols, 'Name of a new column', 'Add column', n => s.statuses.some(y => same(y.label, n)), n => { s.statuses.push({ id: idFor(n, s.statuses.map(y => y.id)), label: n, done: false }); });
 
@@ -56,7 +62,7 @@ export class Options extends PluginSettingTab {
     const verdicts = new SettingGroup(el).setHeading('Verdicts');
     s.verdicts.forEach((v, i) => verdicts.addSetting(x => {
       x.addText(t => t.setValue(v[1]).onChange(n => { const bad = !n.trim() || s.verdicts.some(y => y !== v && same(y[1], n)); t.inputEl.toggleClass('mod-warning', bad); if (bad) return; v[1] = n.trim(); reread(); }));
-      move(x, s.verdicts, i, () => s.verdicts.length > 1);
+      move('verdict', x, s.verdicts, i, L => L.length > 0);
     }));
     adder(verdicts, 'Name of a new verdict', 'Add verdict', n => s.verdicts.some(y => same(y[1], n)), n => { s.verdicts.push([idFor(n, s.verdicts.map(y => y[0])), n]); });
     reset(verdicts, 'Usual verdicts', () => { s.verdicts = customDefaults().verdicts; });
@@ -105,9 +111,10 @@ export class Options extends PluginSettingTab {
 
     const look = new SettingGroup(el).setHeading('Lookups and emails');
     look.addSetting(x => x.setName('Sources and keys').setDesc('Your keys for VirusTotal, AbuseIPDB and the others, and how many points each one gives.').addButton(b => b.setButtonText('Open').onClick(async () => { (this.app as App & { setting?: { close(): void } }).setting?.close(); const d = await own.show('Lookup'); d.run('sources', '', d.root); })));
-    look.addSetting(x => { x.setName('Our own addresses').setDesc('Domains, IPs and ranges that are never sent to a lookup service, one per line.'); area(x, s.own, 'example.com', v => { s.own = v; }); });
+    look.addSetting(x => { x.setName('Our own addresses'); const say = (): void => { const L = badRules(s.own); x.setDesc('Domains, IPs and ranges that are never sent to a lookup service, one per line.'); if (L.length) x.descEl.createDiv({ cls: 'mod-warning', text: `These lines cannot be read, so they protect nothing: ${L.join(', ')}` }); }; area(x, s.own, 'example.com', v => { s.own = v; say(); }); say(); });
     look.addSetting(x => { x.setName('Names worth copying').setDesc('Emails from a domain that looks like one of these are pointed out, one per line.'); area(x, s.brands, 'example.com', v => { s.brands = v; }); });
     look.addSetting(x => { x.setName('Email types').setDesc('The choices when you resolve a reported email, one per line.'); area(x, s.emailTypes, 'Spam', v => { if (v.length) { s.emailTypes = v; own.custom(); } }); });
-    el.scrollTop = at;
+    el.scrollTop = at; if (had < 0) return; // the keyboard stays where it was
+    const L = all(), to = goTo ? L.find(x => x.dataset.socd === goTo) : L[Math.min(had, L.length - 1)]; (to?.hasClass('is-disabled') ? to.parentElement?.querySelector<HTMLElement>('.clickable-icon:not(.is-disabled)') : to)?.focus({ preventScroll: true });
   }
 }

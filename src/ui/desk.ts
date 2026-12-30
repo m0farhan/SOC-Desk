@@ -1,4 +1,5 @@
 /** One open tab of the plugin. It draws the six screens and runs whatever a click, a key or a drag asks for. The side panel builds on it. */
+import { closePick } from './picker.ts';
 import { ItemView, Notice, Scope, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { CaseStore, Undo } from '../cases/store.ts';
 import { paint } from '../custom.ts';
@@ -8,8 +9,10 @@ import type { TaskStore } from '../cases/tasks.ts';
 import type { Settings } from '../settings.ts';
 import { hm, ordered, reason } from '../util.ts';
 import * as board from './board.ts';
+import { does as boardDoes } from './boards.ts';
 import * as columns from './columns.ts';
 import * as handover from './handover.ts';
+import { does as folderDoes } from './folders.ts';
 import { type Html, fill, html, icon, raw, tf } from './html.ts';
 import * as intel from './intel.ts';
 import * as lookup from './lookup.ts';
@@ -38,8 +41,8 @@ export interface Screen extends Handlers {
 }
 const SCREENS: Record<Tab, Screen> = { Board: board, Tasks: tasks, Handover: handover, Lookup: lookup, Intel: intel, Phishing: phishing };
 const DOES: Record<string, Action> = {
-  tab: (d, a) => d.go(a as Tab), undo: d => d.undo(), extra: d => d.extra(), url: (d, a) => d.openUrl(a),
-  ...columns.does,
+  tab: (d, a) => d.go(a as Tab), back: d => d.step(-1), fwd: d => d.step(1), undo: d => d.undo(), extra: d => d.extra(), url: (d, a) => d.openUrl(a),
+  ...columns.does, ...boardDoes, ...folderDoes,
 };
 for (const s of Object.values(SCREENS)) Object.assign(DOES, s.does);
 
@@ -60,7 +63,7 @@ export class Desk extends ItemView {
   private up = false; private minute = 0; private drawnRows: unknown = null; private held = false; private jobs: (() => void)[] = [];
 
   constructor(leaf: WorkspaceLeaf, plugin: SocDesk) {
-    super(leaf); this.plugin = plugin; this.navigation = false;
+    super(leaf); this.plugin = plugin; this.navigation = false; this.work.area = plugin.s.board;
     // These work while this tab is the active one, wherever the focus is.
     this.scope = new Scope(this.app.scope); const typing = (e: KeyboardEvent): boolean => { const t = e.target as HTMLElement; return !!t?.matches?.('input,textarea,select') || !!t?.isContentEditable; };
     this.scope.register([], '/', e => { const f = typing(e) ? null : this.root.querySelector<HTMLInputElement>('[data-find]'); if (!f) return; f.focus(); f.select(); return false; });
@@ -90,7 +93,7 @@ export class Desk extends ItemView {
   }
 
   override async onOpen(): Promise<void> {
-    this.frame('socd-app', '<header class="top"><h1 class="vh"></h1><nav aria-label="Screens"></nav><time class="dim sm num" title="Current time. Every time in SOC Desk is in UTC."></time></header>'); this.movable(this.root.querySelector<HTMLElement>('.top nav')!); board.drag(this, this.root); tasks.drag(this, this.root); intel.watch(this, this.root); handover.watch(this, this.root); phishing.drop(this, this.root);
+    this.frame('socd-app', '<header class="top"><h1 class="vh"></h1><div class="hist" role="group" aria-label="History"><button type="button" class="ib" data-do="back" data-k="back" aria-label="Back" title="Back" disabled></button><button type="button" class="ib" data-do="fwd" data-k="fwd" aria-label="Forward" title="Forward" disabled></button></div><nav aria-label="Screens"></nav><time class="dim sm num" title="Current time. Every time in SOC Desk is in UTC."></time></header>'); this.movable(this.root.querySelector<HTMLElement>('.top nav')!); for (const [k, i] of [['back', 'arrow-left'], ['fwd', 'arrow-right']]) fill(this.root.querySelector<HTMLElement>(`[data-do=${k}]`)!, icon(i)); board.drag(this, this.root); tasks.drag(this, this.root); intel.watch(this, this.root); handover.watch(this, this.root); phishing.drop(this, this.root);
     // Pasting a handover works anywhere on the Handover screen, also before anything in the table was clicked.
     this.registerDomEvent(this.root.doc, 'paste', e => { if (this.tab === 'Handover' && !this.win && !this.root.contains(e.target as Node) && this.app.workspace.getActiveViewOfType(Desk) === this) handover.paste(this, e); });
     if (this.s.hiddenTabs.includes(this.tab)) this.tab = this.shownTabs().find(t => !this.s.hiddenTabs.includes(t)) ?? this.tab;
@@ -109,7 +112,11 @@ export class Desk extends ItemView {
   override onResize(): void { if (this.dirty) this.refresh(); }
 
   /* ── drawing. Focus, the caret and every scroll position survive a redraw ── */
-  go(t: Tab): void { this.tab = t; this.draw(); this.app.workspace.requestSaveLayout(); }
+  /** The screens that were left, for the two arrows: before is behind Back, after is behind Forward. */
+  private before: Tab[] = []; private after: Tab[] = [];
+  go(t: Tab): void { if (t !== this.tab) { this.before = [...this.before, this.tab].slice(-30); this.after = []; } this.show(t); }
+  step(way: -1 | 1): void { const [from, to] = way < 0 ? [this.before, this.after] : [this.after, this.before], t = from.pop(); if (!t) return; to.push(this.tab); this.show(t); }
+  private show(t: Tab): void { this.tab = t; this.draw(); this.app.workspace.requestSaveLayout(); }
   draw(): void {
     if (!this.root?.isConnected || this.waiting(() => this.draw())) return;
     if (!this.root.isShown()) { this.dirty = true; return; } this.dirty = false; paint(this.root.doc.body, this.s.sevColours); // a window that was opened just now has none yet
@@ -143,6 +150,7 @@ export class Desk extends ItemView {
     const nav = this.root.querySelector<HTMLElement>('.top nav')!;
     this.keep(nav, () => fill(nav, html`${this.shownTabs().map(t => html`<button type="button" draggable="true" data-do="tab" data-a="${t}" data-k="tab-${t}"${t === this.tab ? raw(' aria-current="page"') : ''} title="${t}">${icon(TABS[t])}<span class="t">${t}</span>${SCREENS[t].badge?.(this)}</button>`)}`));
     this.root.querySelector('h1')!.textContent = this.tab;
+    for (const [k, l] of [['back', this.before], ['fwd', this.after]] as const) this.root.querySelector<HTMLButtonElement>(`[data-do=${k}]`)!.disabled = !l.length;
   }
   /** Something changed outside this tab: a note was edited, a lookup finished. A cell that is being typed in is left alone. */
   refresh(): void {
@@ -213,8 +221,8 @@ export class Desk extends ItemView {
   menu(from: HTMLElement, items: Items | (() => Items), label: string): void {
     if (this.waiting(() => this.menu(from, items, label))) return; // a right click: the browser would close the menu again when the button comes up
     this.home(); const m = this.pop, w = this.root.win; this.from = from.dataset.k ?? ''; this.items = items; m.setAttribute('aria-label', label); this.fillMenu(); if (!m.matches(':popover-open')) m.showPopover();
-    const r = from.getBoundingClientRect(), W = m.offsetWidth, H = m.offsetHeight;
-    m.style.left = `${Math.max(8, Math.min(w.innerWidth - W - 8, r.right - W))}px`; m.style.top = `${r.bottom + H + 8 < w.innerHeight || r.top < H ? Math.min(r.bottom + 4, w.innerHeight - H - 8) : r.top - H - 4}px`;
+    const r = from.getBoundingClientRect(), W = m.offsetWidth, H = m.offsetHeight, left = r.right - W < this.root.getBoundingClientRect().left ? r.left : r.right - W; // under its button, and never over what is left of the plugin
+    m.style.left = `${Math.max(8, Math.min(w.innerWidth - W - 8, left))}px`; m.style.top = `${r.bottom + H + 8 < w.innerHeight || r.top < H ? Math.min(r.bottom + 4, w.innerHeight - H - 8) : r.top - H - 4}px`;
     (m.querySelector<HTMLElement>('[aria-checked=true]') ?? m.querySelector<HTMLElement>('[role^=menuitem]'))?.focus(); from.setAttribute('aria-expanded', 'true');
   }
   private fillMenu(): void {
@@ -222,7 +230,7 @@ export class Desk extends ItemView {
     fill(this.pop, html`${this.shown.map((t, i) => t === '-' ? raw('<hr>') : 'p' in t ? html`<p>${t.p}</p>` : html`<button type="button" role="${t.on == null ? 'menuitem' : t.stay ? 'menuitemcheckbox' : 'menuitemradio'}"${t.on == null ? '' : html` aria-checked="${tf(t.on)}"`} tabindex="-1" data-mi="${i}">${t.html ?? (t.i ? icon(t.i) : '')}<span>${t.t}</span>${t.on ? icon('check', 't') : ''}</button>`)}`);
   }
   get menuOpen(): boolean { return !!this.pop?.matches(':popover-open'); }
-  closeMenu(): boolean { const open = this.pop.matches(':popover-open'); if (open) this.pop.hidePopover(); return open; }
+  closeMenu(): boolean { if (closePick()) return true; const open = this.pop.matches(':popover-open'); if (open) this.pop.hidePopover(); return open; }
   private async choose(i: number): Promise<void> {
     const t = this.shown[i]; if (!t || t === '-' || 'p' in t) return; if (!t.stay) this.closeMenu();
     try { await t.go(); } catch (e) { this.fail(e); } if (t.stay && this.pop.matches(':popover-open')) { this.fillMenu(); (this.pop.querySelector<HTMLElement>(`[data-mi="${i}"]`) ?? [...this.pop.querySelectorAll<HTMLElement>('[data-mi]')].pop())?.focus(); }

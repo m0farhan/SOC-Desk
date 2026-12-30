@@ -68,7 +68,7 @@ export function textOf(root: Node, own = false): string {
     return own ? s : s.trimStart();
   });
   while (L.length > 1 && !L[L.length - 1]) L.pop(); if (!own) while (L.length > 1 && !L[0]) L.shift();
-  return L.join('\n');
+  return L.join('\n').replace(/[\u2028\u2029]/g, '\n');
 }
 /** The rows of the biggest table in copied HTML, or null when there is none. The HTML is only read, never shown. */
 export function tableRows(source: string): Row[] | null {

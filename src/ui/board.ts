@@ -1,3 +1,4 @@
+import { copyPart } from './aids.ts';
 /** The board: every case note as a card, in columns by status. */
 import { real } from '../cases/iocs.ts';
 import { KINDS, STEPS, VERDICTS, idOf, moveFields, nameOf, type Case } from '../cases/model.ts';
@@ -5,13 +6,14 @@ import { isDone, isLate, isOld, isSoon, live, madeAt, newCase, order } from '../
 import type { Clock } from '../cases/sla.ts';
 import type { CaseStore, Undo } from '../cases/store.ts';
 import type { Settings } from '../settings.ts';
-import { day, iso, many, when } from '../util.ts';
+import { day, iso, many, stamp } from '../util.ts';
 import { avatars, empty, head, pick, said, sevTag, tile } from './bits.ts';
 import type { Action, Desk, Tab } from './desk.ts';
 import { addCase, inHandover } from './handover.ts';
-import { columns, foldButton, foldOf, pickCol, placeOf, shelve, strip, tucked, widths, reshelve, wasShelved } from './columns.ts';
+import { columns, foldButton, foldOf, pickCol, placeItems, placeOf, shelve, strip, tucked, widths, reshelve, wasShelved } from './columns.ts';
+import { warn } from './folders.ts';
 import { Html, btn, html, icon, raw, tf } from './html.ts';
-import { partItems, short } from './parts.ts';
+import { deleteItem, partItems, short } from './parts.ts';
 import { Ticket, takeKept, openTicket } from './ticket.ts';
 import { Win } from './win.ts';
 
@@ -31,7 +33,7 @@ const HINTS = ['Nothing waiting. Press New case to add one.', 'Nothing in progre
 const ring = (c: Clock): Html => html`<span class="ring"><svg class="r" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.6"/><circle cx="12" cy="12" r="10.6" pathLength="100" stroke-dasharray="${c.end || c.late ? 100 : Math.round(c.share * 100)} 100"/></svg>${icon(c.end ? (c.late ? 'x' : 'check') : 'pulse')}</span>`;
 function card(d: Desk, c: Case, now: number): Html {
   const { s } = d, k = live(c, s, now), done = isDone(c, s), known = c.kind in KINDS ? c.kind : 'Other', up = d.cases.parentOf(c), P = d.cases.parts(c);
-  const left = k ? html`<span class="sla ${k.off ? 'idle off' : k.cls}" data-sla="${c.path}" title="${k.label} target: ${k.target}. Due ${when(k.due)}.">${k.off ? '' : ring(k)}<span>${k.short}</span></span>`
+  const left = k ? html`<span class="sla ${k.off ? 'idle off' : k.cls}" data-sla="${c.path}" title="${k.label} target: ${k.target}. Due ${stamp(iso(k.due))} UTC.">${k.off ? '' : ring(k)}<span>${k.short}</span></span>`
     : !c.sev && !done && c.incident ? html`<button type="button" class="nover" data-do="fix" data-a="${c.path}" data-field="sev" data-k="fs-${c.path}">Set severity</button>` : raw('<span class="sla idle off">No SLA</span>');
   const right = !done ? html`<span class="prog"><span class="vh">Step ${Math.min(c.step + 1, 4)} of 4: </span><i aria-hidden="true">${STEPS.map((_, i) => html`<s class="${i < c.step ? 'f' : i === c.step ? 'now' : ''}"></s>`)}</i>${STEPS[Math.min(c.step, 3)]}</span>`
     : c.verdict ? html`<span class="res">${said(c.verdict)}</span>` : !c.incident ? raw('<span class="res">Closed</span>') : html`<button type="button" class="nover" data-do="fix" data-a="${c.path}" data-field="verdict" data-k="fv-${c.path}">Set verdict</button>`;
@@ -49,9 +51,9 @@ export function draw(d: Desk): Html {
   const C = columns(s), lists = C.map(x => shown.filter(c => placeOf(s, 'Board', c, now) === x.at).sort(by)), folds = C.map(c => foldOf(s, 'Board', c, !!q && lists[c.at].length > 0)); b.col = pickCol(C, b.col, i => open.some(c => c.col === i)); // a narrow pane shows one column, and starts where the work is
   return html`<div class="bar"><div class="find">${icon('magnifying-glass')}<input type="search" data-find data-k="q" placeholder="Find a case" aria-label="Find a case" value="${b.q}"><kbd>/</kbd></div>
 <div class="fil" role="group" aria-label="Filter cases" data-s="fil">${(Object.keys(FILTERS) as Filter[]).map(k => { const [t, f, c] = FILTERS[k], n = k === 'all' ? -1 : all.filter(x => !isDone(x, s) && f(x, s, now)).length; return html`<button type="button" data-do="fil" data-a="${k}" data-k="fil-${k}" aria-pressed="${tf(k === b.fil)}">${t}${n < 0 ? '' : html`<b ${n && c ? html`style="--hx:var(${c})"` : ''}>${n}</b>`}</button>`; })}${narrow ? raw('<button type="button" data-do="clear" data-k="clear">Clear</button>') : ''}</div>
-${d.cases.broken.size ? html`<button type="button" class="nover" data-do="unread" data-k="unread">${icon('warning')}${many(d.cases.broken.size, 'note')} cannot be read</button>` : ''}${btn('New case', 'new', { c: 'main', i: 'plus' })}</div>
+${warn(d, 'cases')}${d.cases.broken.size ? html`<button type="button" class="nover" data-do="unread" data-k="unread">${icon('warning')}${many(d.cases.broken.size, 'note')} cannot be read</button>` : ''}${btn('New case', 'new', { c: 'main', i: 'plus' })}</div>
 <div class="colsw" role="group" aria-label="Column">${C.map(({ at: i, ...x }) => html`<button type="button" data-do="col" data-a="${i}" data-k="col-${i}" data-tone="${tone(i, s)}" aria-pressed="${tf(i === b.col)}">${GLYPH[tone(i, s)]}${x.label.replace(' Response', '')} ${lists[i].length}</button>`)}</div>
-<div class="cols" data-s="cols" style="--cols:${widths(folds, lists)}">${C.map(col => {
+<div class="cols" data-s="cols" style="--cols:${widths(folds)}">${C.map(col => {
     const { at: i, ...x } = col, L = lists[i], aside = q || x.done ? [] : L.filter(c => isOld(c, s, now)), main = L.filter(c => !aside.includes(c)), op = !!b.open[i], cap = (b.more[i] || 1) * 50;
     const list = (L: Case[], k: string): Html => html`${L.slice(0, cap).map(c => card(d, c, now))}${L.length > cap ? html`<button type="button" class="btn" data-do="more50" data-a="${i}" data-k="m50-${i}${k}">Show ${Math.min(50, L.length - cap)} more of ${L.length - cap}</button>` : ''}`;
     return html`<section class="col ${folds[i] === 'min' ? 'min' : ''} ${i === b.col ? 'sel' : ''}" data-col="${i}" data-tone="${tone(i, s)}" aria-label="${x.label}">${folds[i] === 'min' ? strip(col, L.length, GLYPH[tone(i, s)]) : ''}<header>${GLYPH[tone(i, s)]}<h2>${x.label}</h2><span class="n">${L.length}</span>${folds[i] === 'open' ? foldButton(col) : ''}</header><div class="list" data-s="list-${i}">${list(main, 'a')}${main.length || (narrow && aside.length) ? '' : html`<p class="empty">${narrow ? 'No matches here.' : HINTS[tone(i, s)]}</p>`}
@@ -72,8 +74,8 @@ export async function moveTo(d: Desk, c: Case, to: number): Promise<void> {
 }
 function more(d: Desk, path: string, from: HTMLElement): void {
   const c = d.cases.get(path); if (!c) return;
-  d.menu(from, [{ t: 'Open ticket', i: 'sidebar-simple', go: () => openTicket(d, path) }, { t: 'Open note', i: 'note-pencil', go: () => d.plugin.openNote(path, true) }, inHandover(d, c) ? { p: 'Already in the handover' } : { t: 'Add to handover', i: 'clipboard-text', go: () => addCase(d, c) }, c.id && { t: 'Copy ticket number', i: 'copy', go: () => d.copy(c.id, 'Ticket number copied') }, '-', ...partItems(d, d.cases, c, f => openTicket(d, path, f)), '-',
-    ...columns(d.s).map(({ at: i, ...x }) => ({ t: x.label, on: placeOf(d.s, 'Board', c) === i, go: () => moveTo(d, d.cases.get(path) ?? c, i) })), { p: 'Shift with the left or right arrow also moves a card.' }], `Actions for ${nameOf(c)}`);
+  d.menu(from, [{ t: 'Open ticket', i: 'sidebar-simple', go: () => openTicket(d, path) }, { t: 'Open note', i: 'note-pencil', go: () => d.plugin.openNote(path, true) }, inHandover(d, c) ? { p: 'Already in the handover' } : { t: 'Add to handover', i: 'clipboard-text', go: () => addCase(d, c) }, { t: 'Copy Activity', i: 'copy', go: () => copyPart(d, path, 'activity') }, c.id && { t: 'Copy ticket number', i: 'copy', go: () => d.copy(c.id, 'Ticket number copied') }, '-', ...partItems(d, d.cases, c, f => openTicket(d, path, f)), '-',
+    ...placeItems(from, d.s, placeOf(d.s, 'Board', c), i => moveTo(d, d.cases.get(path) ?? c, i)), deleteItem(d, d.cases, c, 'case', from)], `Actions for ${nameOf(c)}`);
 }
 /** Closes several old cases at once. The resolved time stays empty, because nobody knows when they were really finished. */
 class TidyUp extends Win {

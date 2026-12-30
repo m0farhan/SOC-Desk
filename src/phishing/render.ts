@@ -37,9 +37,15 @@ function body(source: string, pictures: Map<string, string>, links: boolean): st
   };
   return [...doc.querySelectorAll('head style')].map(s => walk(s)).join('') + walk(doc.body);
 }
+/** Tags a browser closes by itself, so an ordinary email may leave them open. */
+const SHUT = /^(?:br|hr|img|input|meta|link|col|wbr|area|base|embed|source|track|param|p|li|tr|td|th|tbody|thead|tfoot|option|dt|dd)$/;
+/** The time a browser needs grows with the square of how deep tags are nested. Thousands of tags that are never closed would freeze Obsidian. */
+export function tooDeep(source: string): boolean {
+  const open = new Map<string, number>(); let n = 0; for (const m of source.matchAll(/<(\/?)([a-z][a-z0-9]*)/gi)) { const t = m[2].toLowerCase(), had = open.get(t) ?? 0; if (SHUT.test(t) || (m[1] && !had)) continue; const by = m[1] ? -1 : 1; open.set(t, had + by); if ((n += by) > 5000) return true; } return false;
+}
 /** A whole page for the frame. text is used when the email has no HTML part. */
 export function page(source: string, text: string, pictures: Map<string, string>, links: boolean): string {
-  const plain = !source.trim(), inner = plain ? `<pre class="plain">${esc(text || 'This email has no text.')}</pre>` : body(source, pictures, links);
+  const deep = tooDeep(source), plain = deep || !source.trim(), inner = deep ? `<p><b>This email is built in a way that cannot be drawn safely, so only its words are shown.</b></p><pre class="plain">${esc(text)}</pre>` : plain ? `<pre class="plain">${esc(text || 'This email has no text.')}</pre>` : body(source, pictures, links);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>${LOOK}</style></head><body>${inner}</body></html>`;
 }
 /** Comes before the email's own styles, so a coloured button in the email keeps its colours. */
